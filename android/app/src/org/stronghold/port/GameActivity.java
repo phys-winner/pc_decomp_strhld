@@ -1151,17 +1151,34 @@ public abstract class GameActivity extends Activity implements SurfaceHolder.Cal
         releaseControls();
         String[] editions = otherEditions.toArray(new String[0]);
         boolean ucp = !GameFiles.original(edition) && (controlState[0] & 8) != 0;
-        String[] names = new String[editions.length + (ucp ? 2 : 1)];
+        boolean fenrys = "classic".equals(edition);
+        String[] names = new String[editions.length + 1 + (ucp ? 1 : 0) + (fenrys ? 1 : 0)];
         for (int i = 0; i < editions.length; i++) names[i] = title(editions[i]);
-        names[editions.length] = I18n.t("Открыть лаунчер");
-        if (ucp) names[editions.length + 1] = I18n.t("Настройки Unofficial Crusader Patch");
-        new AlertDialog.Builder(this).setTitle(I18n.t("Перейти · ") + title(edition) + I18n.t(" закроется"))
+        int launcherIndex = editions.length;
+        names[launcherIndex] = I18n.t("Открыть лаунчер");
+        int next = launcherIndex + 1;
+        if (ucp) names[next++] = I18n.t("Настройки Unofficial Crusader Patch");
+        if (fenrys) names[next] = "FENRYS CHEAT";
+        new AlertDialog.Builder(this).setTitle(I18n.t("Perintah tambahan · ") + title(edition))
                 .setItems(names, (dialog, which) -> {
-                    if (which == editions.length + 1) UcpOptions.show(this, edition, true, () -> launchEdition(edition));
-                    else if (which == editions.length) returnToLauncher();
+                    if (which == launcherIndex) returnToLauncher();
+                    else if (ucp && which == launcherIndex + 1) UcpOptions.show(this, edition, true, () -> launchEdition(edition));
+                    else if (fenrys && which == names.length - 1) showFenrysCheat();
                     else launchEdition(editions[which]);
                 })
                 .setNegativeButton(I18n.t("Остаться"), null).setOnDismissListener(dialog -> immersive()).show();
+    }
+    private void showFenrysCheat() {
+        if (!"classic".equals(edition)) return;
+        new AlertDialog.Builder(this).setTitle("FENRYS CHEAT")
+                .setMessage("Fitur yang sudah diverifikasi untuk Crusader Classic. Efek Free Build mengikuti mode permainan dan izin bawaan game.")
+                .setItems(new String[]{I18n.t("Free Build (F1)")}, (dialog, which) -> {
+                    if (which == 0) {
+                        tapKey(0x3B);
+                        hint("Perintah Free Build (F1) dikirim ke game.");
+                    }
+                })
+                .setNegativeButton(I18n.t("Tutup"), null).show();
     }
     private void launchEdition(String other) {
         CrashMonitor.end(this, edition);

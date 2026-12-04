@@ -14,8 +14,23 @@ respective owners.
 
 ## Status and features
 
-Current application version: **1.2-release**. All three editions are packaged into
+Current application version: **1.2.1-release**. All three editions are packaged into
 one APK, with separate Android processes, settings and save directories.
+
+Changes in 1.2.1-release:
+
+- S Pen and other active styluses work as a mouse in all three editions: hovering
+  moves the cursor, a pen tap or drag is a left click or drag, the side button
+  gives a right click and a side-button drag moves the map. Contributed by
+  jpmorpixels (ported from The Sims 2 Android port).
+- A mouse pointer scrolls the map at all four screen edges in all three editions:
+  on screens smaller than the game frame and in Stronghold HD with the map zoomed
+  in, some edges did not react; leaving the screen over a system bar at the
+  top or bottom now keeps scrolling there too (reported with a
+  Bluetooth mouse on a Samsung Galaxy A07).
+
+- The launcher checks for updates automatically and has a manual check and a
+  button to open the latest release. Update metadata is supplied by the release.
 
 - The original game logic is translated ahead of time with
   [pcrecomp](https://github.com/sp00nznet/pcrecomp), then compiled by the Android NDK.
@@ -111,17 +126,17 @@ not required if the command-line toolchains are already installed.
 | Python | 3.13 |
 | Git | Available on `PATH` |
 | Java JDK | 24; set `JAVA_HOME` |
-| Android SDK Platform | `platforms;android-36` |
-| Android SDK Build Tools | `build-tools;36.1.0` |
+| Android SDK Platform | `platforms;android-37.2` |
+| Android SDK Build Tools | `build-tools;37.0.0` |
 | Android NDK | `27.2.12479018` (r27c) |
-| Android CMake | `cmake;3.22.1` |
+| Android CMake | `cmake;4.1.2` |
 | Android Platform Tools | Needed for optional ADB deployment |
 | Target device | Android 8.0 / API 26 or later, `arm64-v8a`, OpenGL ES 3.0 |
 
 Install the Android components with the SDK Manager or `sdkmanager.bat`:
 
 ```powershell
-sdkmanager.bat "platforms;android-36" "build-tools;36.1.0" "ndk;27.2.12479018" "cmake;3.22.1" "platform-tools"
+sdkmanager.bat "platforms;android-37.2" "build-tools;37.0.0" "ndk;27.2.12479018" "cmake;4.1.2" "platform-tools"
 ```
 
 The APK targets API 28 and is distributed for sideloading. API 26 is the minimum because AAudio starts there;
@@ -426,6 +441,10 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The GPL grant covers only
 code and documentation that this project can license; it grants no rights to
 original game executables, lifted game code, assets, music or trademarks.
 Do not include those materials in source contributions.
+
+Native S Pen / stylus support (hover cursor, pen clicks and side-button camera
+dragging) was contributed by jpmorpixels to The Sims 2 Android port and adapted
+here for all three editions.
 
 Original game content is supplied by the user locally; no game downloads are
 provided here.

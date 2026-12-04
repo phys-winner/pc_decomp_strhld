@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"フォルダ「%1$s」にはパスで直接アクセスできません。次の場所にコピーしますか?\n%2$s"</string>
     <string name="text_4a88b5ae">"互換音声出力"</string>
     <string name="text_b04108f4">"BOOXや音が途切れる端末向けです。遅延が増える場合があります。ゲームを再起動すると適用されます。"</string>
+  <string name="text_4d8bc93c" formatted="false">"更新"</string>
+  <string name="text_bef1a65a" formatted="false">"更新を確認"</string>
+  <string name="text_d8dc5370" formatted="false">"リリースを開く"</string>
+  <string name="text_318c6ad6" formatted="false">"更新を確認中…"</string>
+  <string name="text_37e4f85a" formatted="false">"更新確認ファイルはまだ公開されていません。"</string>
+  <string name="text_4e326aad" formatted="false">"バージョン %s が利用可能です"</string>
+  <string name="text_1d9f3627" formatted="false">"最新バージョンがインストールされています。"</string>
+  <string name="text_58bdffc4" formatted="false">"更新を確認できませんでした。後でもう一度お試しください。"</string>
 </resources>

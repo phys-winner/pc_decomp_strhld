@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"Folder „%1$s” nie jest dostępny przez bezpośrednią ścieżkę. Skopiować go do\n%2$s?"</string>
     <string name="text_4a88b5ae">"Zgodne wyjście dźwięku"</string>
     <string name="text_b04108f4">"Dla BOOX i urządzeń z przerywanym dźwiękiem. Może zwiększyć opóźnienie. Wymaga ponownego uruchomienia gry."</string>
+  <string name="text_4d8bc93c" formatted="false">"Aktualizacje"</string>
+  <string name="text_bef1a65a" formatted="false">"Sprawdź aktualizacje"</string>
+  <string name="text_d8dc5370" formatted="false">"Otwórz wydanie"</string>
+  <string name="text_318c6ad6" formatted="false">"Sprawdzanie aktualizacji…"</string>
+  <string name="text_37e4f85a" formatted="false">"Plik aktualizacji nie został jeszcze opublikowany."</string>
+  <string name="text_4e326aad" formatted="false">"Dostępna wersja %s"</string>
+  <string name="text_1d9f3627" formatted="false">"Zainstalowana jest najnowsza wersja."</string>
+  <string name="text_58bdffc4" formatted="false">"Nie udało się sprawdzić aktualizacji. Spróbuj później."</string>
 </resources>

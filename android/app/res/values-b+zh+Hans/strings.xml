@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"无法通过路径直接访问文件夹“%1$s”。是否复制到\n%2$s？"</string>
     <string name="text_4a88b5ae">"兼容音频输出"</string>
     <string name="text_b04108f4">"适用于 BOOX 和声音断续的设备。可能增加延迟。重启游戏后生效。"</string>
+  <string name="text_4d8bc93c" formatted="false">"更新"</string>
+  <string name="text_bef1a65a" formatted="false">"检查更新"</string>
+  <string name="text_d8dc5370" formatted="false">"打开发布页面"</string>
+  <string name="text_318c6ad6" formatted="false">"正在检查更新…"</string>
+  <string name="text_37e4f85a" formatted="false">"更新检查文件尚未发布。"</string>
+  <string name="text_4e326aad" formatted="false">"版本 %s 已发布"</string>
+  <string name="text_1d9f3627" formatted="false">"已安装最新版本。"</string>
+  <string name="text_58bdffc4" formatted="false">"无法检查更新。请稍后重试。"</string>
 </resources>

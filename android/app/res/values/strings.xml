@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"The folder “%1$s” cannot be reached by a file path. Copy it to\n%2$s?"</string>
     <string name="text_4a88b5ae">"Compatible audio output"</string>
     <string name="text_b04108f4">"For BOOX and devices with interrupted audio. May increase latency. Restart the game to apply."</string>
+  <string name="text_4d8bc93c" formatted="false">"Updates"</string>
+  <string name="text_bef1a65a" formatted="false">"Check for updates"</string>
+  <string name="text_d8dc5370" formatted="false">"Open release"</string>
+  <string name="text_318c6ad6" formatted="false">"Checking for updates…"</string>
+  <string name="text_37e4f85a" formatted="false">"Update metadata has not been published yet."</string>
+  <string name="text_4e326aad" formatted="false">"Version %s is available"</string>
+  <string name="text_1d9f3627" formatted="false">"You have the latest version."</string>
+  <string name="text_58bdffc4" formatted="false">"Could not check for updates. Try again later."</string>
 </resources>

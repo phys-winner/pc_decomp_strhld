@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"Auf den Ordner „%1$s“ gibt es keinen direkten Zugriff über einen Pfad. Nach\n%2$s kopieren?"</string>
     <string name="text_4a88b5ae">"Kompatible Audioausgabe"</string>
     <string name="text_b04108f4">"Für BOOX und Geräte mit Tonaussetzern. Kann die Latenz erhöhen. Wird nach einem Neustart des Spiels angewendet."</string>
+  <string name="text_4d8bc93c" formatted="false">"Updates"</string>
+  <string name="text_bef1a65a" formatted="false">"Nach Updates suchen"</string>
+  <string name="text_d8dc5370" formatted="false">"Release öffnen"</string>
+  <string name="text_318c6ad6" formatted="false">"Updates werden gesucht…"</string>
+  <string name="text_37e4f85a" formatted="false">"Die Update-Datei wurde noch nicht veröffentlicht."</string>
+  <string name="text_4e326aad" formatted="false">"Version %s ist verfügbar"</string>
+  <string name="text_1d9f3627" formatted="false">"Die aktuelle Version ist installiert."</string>
+  <string name="text_58bdffc4" formatted="false">"Updates konnten nicht geprüft werden. Bitte später erneut versuchen."</string>
 </resources>

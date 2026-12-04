@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "host.h"
 #include "input.h"
+#include "pointer_edges.h"
 #include "display.h"
 #include "touch_api.h"
 #include "game_ui.h"
@@ -427,9 +428,7 @@ static void pointer_edges(float x, float y)
     float sw = window ? (float)ANativeWindow_getWidth(window) : (float)w;
     float sh = window ? (float)ANativeWindow_getHeight(window) : (float)h;
     if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0 || !isfinite(x) || !isfinite(y)) return;
-    float scale = sw / (float)w < sh / (float)h ? sw / (float)w : sh / (float)h;
-    float fx = (x * sw - (sw - (float)w * scale) / 2.0f) / scale, fy = (y * sh - (sh - (float)h * scale) / 2.0f) / scale;
-    void_input_set_edges((fx >= w - 1 ? 1 : 0) | (fx < 1 ? 2 : 0) | (fy >= h - 1 ? 4 : 0) | (fy < 1 ? 8 : 0));
+    void_input_set_edges(stronghold_pointer_edges(x, y, w, h, sw, sh));
 }
 
 /* Edge scrolling for a pointer the view no longer sees (it left over a system

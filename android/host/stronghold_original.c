@@ -1255,7 +1255,16 @@ int stronghold_touch_picker(void) { return 0; }
 uint32_t stronghold_touch_placement(int predicate, uint32_t original) { (void)predicate; return original; }
 int stronghold_touch_known(void) { return 0; }
 int stronghold_touch_selftest(void) { return 0; }
-void stronghold_touch_frame(void) {}
+void stronghold_touch_frame(void)
+{
+    /* 459309 GetCursorPos -> 459321..459353 sets right/left/bottom/top
+     * against 0 and desktop size-1. World zoom/HUD mapping can keep that
+     * cursor off the edge; override after polling, before 4599E0 consumes it.
+     * Direct touch must never scroll from a resting finger at an edge. */
+    int edges = stronghold_touch_desktop() ? void_input_edges() : 0;
+    if (edges >= 0 && void_vm_writable(0xBCAF78u, 16))
+        for (unsigned i = 0; i < 4; ++i) MEM32(0xBCAF78u + 4 * i) = (uint32_t)(edges >> i & 1);
+}
 void stronghold_touch_after_world(void) {}
 
 /* ------------------------------------------------------ direct mouse touch
@@ -1654,6 +1663,7 @@ void stronghold_touch_abort(void)
 void stronghold_original_frame(void)
 {
     ++frames;
+    stronghold_touch_frame();
     stronghold_game_ui_frame();
     stronghold_original_build_frame(touch_direct);
     original_commands();

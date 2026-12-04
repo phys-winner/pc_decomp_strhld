@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"Le dossier « %1$s » n’est pas accessible par un chemin direct. Le copier dans\n%2$s ?"</string>
     <string name="text_4a88b5ae">"Sortie audio compatible"</string>
     <string name="text_b04108f4">"Pour BOOX et les appareils dont le son se coupe. Peut augmenter la latence. Redémarrez le jeu pour appliquer ce réglage."</string>
+  <string name="text_4d8bc93c" formatted="false">"Mises à jour"</string>
+  <string name="text_bef1a65a" formatted="false">"Rechercher des mises à jour"</string>
+  <string name="text_d8dc5370" formatted="false">"Ouvrir la version"</string>
+  <string name="text_318c6ad6" formatted="false">"Recherche de mises à jour…"</string>
+  <string name="text_37e4f85a" formatted="false">"Le fichier de mise à jour n’est pas encore publié."</string>
+  <string name="text_4e326aad" formatted="false">"La version %s est disponible"</string>
+  <string name="text_1d9f3627" formatted="false">"La dernière version est installée."</string>
+  <string name="text_58bdffc4" formatted="false">"Impossible de vérifier les mises à jour. Réessayez plus tard."</string>
 </resources>

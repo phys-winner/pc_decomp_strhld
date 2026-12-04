@@ -22,11 +22,12 @@ final class HardwareInput {
         return (source & SOURCE_MOUSE) == SOURCE_MOUSE || toolType == TOOL_TYPE_MOUSE;
     }
 
-    /** Edge-scroll bits (1 right, 2 left; input.h) for a pointer that left the
-     * game view at x: system edge-gesture windows (MIUI) take a mouse before
-     * it reaches the screen edge, so leaving through the outer strip counts. */
-    static int exitEdges(float x, float width) {
-        return width <= 0 ? 0 : x <= width * .12f ? 2 : x >= width * .88f ? 1 : 0;
+    /** Edge-scroll bits (right, left, bottom, top; input.h). System gesture
+     * windows may take the pointer early; exits in the outer 12% count. */
+    static int exitEdges(float x, float y, float width, float height) {
+        if (width <= 0 || height <= 0 || !Float.isFinite(x) || !Float.isFinite(y)) return 0;
+        return (x >= width * .88f ? 1 : 0) | (x <= width * .12f ? 2 : 0) |
+               (y >= height * .88f ? 4 : 0) | (y <= height * .12f ? 8 : 0);
     }
 
     /** The DirectInput scan code of an Android key, 0 for keys the game never

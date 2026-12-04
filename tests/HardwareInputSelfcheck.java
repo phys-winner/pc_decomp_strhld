@@ -54,8 +54,22 @@ public final class HardwareInputSelfcheck {
             check(other == null || (code == 0x1C && key == KeyEvent.KEYCODE_NUMPAD_ENTER), "one Android key per scan code " + code);
         }
         check(owners.size() == 99, "full keyboard coverage " + owners.size());
-        check(HardwareInput.exitEdges(10, 2340) == 2 && HardwareInput.exitEdges(2330, 2340) == 1 &&
-              HardwareInput.exitEdges(1170, 2340) == 0 && HardwareInput.exitEdges(10, 0) == 0, "leaving towards a side edge keeps scrolling");
+        check(HardwareInput.exitEdges(10, 360, 1600, 720) == 2 &&
+              HardwareInput.exitEdges(1599, 360, 1600, 720) == 1 &&
+              HardwareInput.exitEdges(800, 0, 1600, 720) == 8 &&
+              HardwareInput.exitEdges(800, 719, 1600, 720) == 4, "four exit edges");
+        check(HardwareInput.exitEdges(0, 0, 1600, 720) == 10 &&
+              HardwareInput.exitEdges(1599, 719, 1600, 720) == 5 &&
+              HardwareInput.exitEdges(-1, 721, 1600, 720) == 6 &&
+              HardwareInput.exitEdges(1601, -1, 1600, 720) == 9, "exit corners and outside");
+        check(HardwareInput.exitEdges(192, 360, 1600, 720) == 2 &&
+              HardwareInput.exitEdges(1408, 360, 1600, 720) == 1 &&
+              HardwareInput.exitEdges(193, 360, 1600, 720) == 0 &&
+              HardwareInput.exitEdges(1407, 360, 1600, 720) == 0, "12 percent boundary");
+        check(HardwareInput.exitEdges(800, 360, 1600, 720) == 0 &&
+              HardwareInput.exitEdges(10, 10, 0, 720) == 0 &&
+              HardwareInput.exitEdges(10, 10, 1600, 0) == 0 &&
+              HardwareInput.exitEdges(Float.NaN, 0, 1600, 720) == 0, "interior and invalid exits");
         check(HardwareInput.isMouse(0x2002, 3) && HardwareInput.isMouse(0x2002, 1) && HardwareInput.isMouse(0, 3) &&
               !HardwareInput.isMouse(0x1002, 1) && !HardwareInput.isMouse(0x4002, 2) && !HardwareInput.isMouse(0x5002, 2), "mouse sources");
 

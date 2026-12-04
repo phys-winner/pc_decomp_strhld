@@ -19,8 +19,8 @@ import common_code
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get("ANDROID_SDK") or os.environ.get("ANDROID_HOME") or
            os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "AppData/Local/Android/Sdk")
-TOOLS = SDK / "build-tools/36.1.0"
-ANDROID_JAR = SDK / "platforms/android-36/android.jar"
+TOOLS = SDK / "build-tools/37.0.0"
+ANDROID_JAR = SDK / "platforms/android-37.2/android.jar"
 JAVA_HOME = Path(os.environ.get("JAVA_HOME", ""))
 # Parallel workstreams package into their own directories (see build_android.py).
 OUT = ROOT / os.environ.get("STRONGHOLD_APK_DIR", "build/android-game")

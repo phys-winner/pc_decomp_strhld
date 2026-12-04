@@ -6,6 +6,7 @@ the platform's api-versions.xml; a member newer than the minimum is reported wit
 each use can be compared with the list of guarded uses below.
 """
 import argparse
+from decimal import Decimal
 from pathlib import Path
 import re
 import subprocess
@@ -82,12 +83,13 @@ def java(classes, android_platform, javap, api):
     since = {}
     for cls in ET.parse(android_platform / "data/api-versions.xml").getroot():
         owner = cls.attrib["name"]
-        base = int(cls.attrib.get("since", "1"))
+        # New SDK metadata includes minor API levels such as "37.0".
+        base = Decimal(cls.attrib.get("since", "1"))
         since[owner] = base
         for member in cls:
             if member.tag in ("method", "field"):
                 name = member.attrib["name"].split("(")[0]
-                level = int(member.attrib.get("since", base))
+                level = Decimal(member.attrib.get("since", base))
                 key = owner + "." + name
                 since[key] = min(since.get(key, level), level)   # overloads: the oldest one
     files = sorted(classes.rglob("*.class"))

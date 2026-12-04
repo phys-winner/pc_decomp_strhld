@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"A pasta “%1$s” não pode ser acessada por um caminho direto. Copiá-la para\n%2$s?"</string>
     <string name="text_4a88b5ae">"Saída de áudio compatível"</string>
     <string name="text_b04108f4">"Para BOOX e dispositivos com falhas no áudio. Pode aumentar a latência. Reinicie o jogo para aplicar."</string>
+  <string name="text_4d8bc93c" formatted="false">"Atualizações"</string>
+  <string name="text_bef1a65a" formatted="false">"Verificar atualizações"</string>
+  <string name="text_d8dc5370" formatted="false">"Abrir versão"</string>
+  <string name="text_318c6ad6" formatted="false">"Verificando atualizações…"</string>
+  <string name="text_37e4f85a" formatted="false">"O arquivo de atualização ainda não foi publicado."</string>
+  <string name="text_4e326aad" formatted="false">"A versão %s está disponível"</string>
+  <string name="text_1d9f3627" formatted="false">"A versão mais recente está instalada."</string>
+  <string name="text_58bdffc4" formatted="false">"Não foi possível verificar atualizações. Tente novamente mais tarde."</string>
 </resources>

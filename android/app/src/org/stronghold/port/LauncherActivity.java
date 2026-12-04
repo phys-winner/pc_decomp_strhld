@@ -78,6 +78,10 @@ public final class LauncherActivity extends Activity {
     private TextView diagnosticNote;
     private Button diagnosticButton;
     private boolean copyingDiagnostics;
+    private Button updateButton, updateRelease;
+    private TextView updateStatus;
+    private boolean checkingUpdate, updateStarted, updateAvailable;
+    private String updateMessage;
     private final Map<TextView, LinearLayout> recoveryActions = new HashMap<>();
     private final View[] gameRecovery = new View[3];
     private LinearLayout fileDetails, fileProgress, modProgress;
@@ -322,6 +326,25 @@ public final class LauncherActivity extends Activity {
         ucpStatus.setVisibility(View.GONE);
         if (error != null) setStatus(gameNotes[editionIndex(preferences.getString("edition", "extreme"))], error, true);
 
+        LinearLayout updates = Theme.card(this);
+        heading(updates, I18n.t("Обновления"));
+        note(updates, Diagnostics.version(this));
+        updateButton = Theme.button(this, I18n.t("Проверить обновления"), false);
+        updateButton.setOnClickListener(v -> checkUpdates());
+        updates.addView(updateButton);
+        updateStatus = inlineStatus(updates);
+        updateRelease = Theme.button(this, I18n.t("Открыть релиз"), false);
+        updateRelease.setOnClickListener(v -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateCheck.RELEASE))); }
+            catch (ActivityNotFoundException unavailable) {
+                updateStatus.setText(UpdateCheck.RELEASE);
+            }
+        });
+        updates.addView(updateRelease);
+        files.addView(updates);
+        renderUpdateStatus();
+        if (!updateStarted) { updateStarted = true; checkUpdates(); }
+
         LinearLayout diagnostics = Theme.card(this);
         heading(diagnostics, I18n.t("Диагностика"));
         diagnosticButton = Theme.button(this, I18n.t("Скопировать отчёт диагностики"), false);
@@ -338,6 +361,41 @@ public final class LauncherActivity extends Activity {
         updateStorageAccess();
         detectGames();
     }
+    private void renderUpdateStatus() {
+        Theme.enable(updateButton, !checkingUpdate);
+        updateStatus.setText(checkingUpdate ? I18n.t("Проверка обновлений…") : updateMessage);
+        updateRelease.setVisibility(updateAvailable ? View.VISIBLE : View.GONE);
+    }
+
+    private void checkUpdates() {
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        renderUpdateStatus();
+        new Thread(() -> {
+            String message;
+            boolean available = false;
+            try {
+                UpdateCheck latest = UpdateCheck.fetch(new java.net.URL(UpdateCheck.MANIFEST));
+                long installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                available = latest != null && latest.versionCode > installed;
+                message = latest == null ? I18n.t("Файл проверки обновлений ещё не опубликован.")
+                        : available ? String.format(I18n.t("Доступна версия %s"), latest.versionName)
+                        : I18n.t("Установлена актуальная версия.");
+            } catch (Exception failure) {
+                message = I18n.t("Не удалось проверить обновления. Повторите позже.");
+            }
+            final String result = message;
+            final boolean newer = available;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                checkingUpdate = false;
+                updateAvailable = newer;
+                updateMessage = result;
+                renderUpdateStatus();
+            });
+        }, "launcher-update-check").start();
+    }
+
     /** Settings, mods, the renderer and the launch options belong to games whose files are present. */
     private void applyFound() {
         boolean any = false;

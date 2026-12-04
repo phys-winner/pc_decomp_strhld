@@ -7,6 +7,8 @@
 
 static int calls, stamp = 1234, last_key, last_modifiers;
 static int startup_calls;
+static int test_edges = -1;
+int void_input_edges(void){return test_edges;}
 static int native_zoom_calls, clamp_calls;
 int stronghold_original_options_frame(void){return 0;}
 int stronghold_text_frame(uint32_t state,uint32_t modal){(void)state;(void)modal;return 0;}
@@ -77,6 +79,17 @@ int main(void)
 {
     assert(mmap(GPTR(0x400000), 0x1C00000, PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED);
+    touch_direct=0;
+    test_edges=1|8;stronghold_touch_frame();
+    assert(MEM32(0xBCAF78)==1&&!MEM32(0xBCAF7C)&&!MEM32(0xBCAF80)&&MEM32(0xBCAF84)==1);
+    test_edges=2|4;stronghold_touch_frame();
+    assert(!MEM32(0xBCAF78)&&MEM32(0xBCAF7C)==1&&MEM32(0xBCAF80)==1&&!MEM32(0xBCAF84));
+    test_edges=-1;stronghold_touch_frame();assert(MEM32(0xBCAF7C)==1); /* no pointer: preserve poll */
+    touch_direct=1;stronghold_touch_frame();
+    for(unsigned i=0;i<4;i++)assert(!MEM32(0xBCAF78+4*i));
+    test_edges=15;stronghold_touch_frame();
+    for(unsigned i=0;i<4;i++)assert(!MEM32(0xBCAF78+4*i));
+    test_edges=-1;
     for (int factor=1; factor<=2; factor++) {
         MEM32(CAMERA + 0x8C) = factor - 1;
         stronghold_display_smooth_camera(0);

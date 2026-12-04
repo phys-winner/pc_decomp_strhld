@@ -93,6 +93,7 @@ public abstract class GameActivity extends Activity implements SurfaceHolder.Cal
     private int pointerStyle = -1, pointerSize;
     private final java.util.ArrayDeque<int[]> mouseEdges = new java.util.ArrayDeque<>();
     private HardwareInput.Mouse mouse;
+    private StylusInput stylus;
     private GamepadControls gamepad;
     private boolean gamepadMode, gamepadConnected;
     private int gamepadDevice = -1;
@@ -413,10 +414,37 @@ public abstract class GameActivity extends Activity implements SurfaceHolder.Cal
         inputManager = (InputManager)getSystemService(INPUT_SERVICE);
         gestures.mode(touchpad, sensitivity);
         semantic.buildingSwipes(preferences.getBoolean("buildingSwipes",true));
-        touch.setOnTouchListener((view, event) -> pointer(event));
+        stylus = new StylusInput(touch, new StylusInput.Host() {
+            public boolean acceptsStylus() { return started && touch.hasWindowFocus(); }
+            public boolean fingerOwnsCursor() { return touchFinger >= 0; }
+            public void releaseFingerInput() { clearEdges(); stopGamepad(); releaseTouch(); mouse.cancel(); dropMouseEdges(); useMouse(true); }
+            public void clearEdges() {
+                root.removeCallbacks(edgeExit); exitEdges = 0; nativeMouseEdges(0);
+            }
+            public void move(float x, float y) {
+                clearEdges();
+                stopGamepad(); useMouse(true); updatePointerIcon();
+                mouseX = x * touch.getWidth(); mouseY = y * touch.getHeight();
+                nativeMouseMove(x, y, false);
+            }
+            public void button(int button, boolean down) { mouseButton(button, down); }
+            public void grab(float x, float y, float dx, float dy) {
+                nativeTouch(SemanticTouchControls.GRAB, 0, x, y, dx, dy, 1);
+            }
+        });
+        touch.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (r-l != or-ol || b-t != ob-ot) stylus.cancel();
+        });
+        touch.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) {}
+            public void onViewDetachedFromWindow(View v) { stylus.cancel(); }
+        });
+        touch.setOnHoverListener(stylus);
+        touch.setOnTouchListener((view, event) -> stylus.onTouch(view, event) || pointer(event));
         /* Hover, wheel and button press/release of a mouse. Consuming the
          * secondary button's press keeps Android from turning it into BACK. */
         touch.setOnGenericMotionListener((view, event) ->
+                stylus.onHover(view, event) ||
                 HardwareInput.isMouse(event.getSource(), event.getToolType(0)) && mouseEvent(event));
         root.addView(touch, new FrameLayout.LayoutParams(-1, -1));
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -1261,6 +1289,7 @@ public abstract class GameActivity extends Activity implements SurfaceHolder.Cal
         updateMagnifier();
     }
     private void releaseControls() {
+        if (stylus != null) stylus.cancel();
         if (!ready || root == null) return;
         stopGamepad();
         releaseTouch();
@@ -1470,7 +1499,7 @@ public abstract class GameActivity extends Activity implements SurfaceHolder.Cal
          * leaving towards one keeps the map scrolling there until it returns. */
         root.removeCallbacks(edgeExit); /* a button press also starts with an exit */
         if (action == MotionEvent.ACTION_HOVER_EXIT) {
-            exitEdges = mouseMode && !overControl(x, y) ? HardwareInput.exitEdges(x, touch.getWidth()) : 0;
+            exitEdges = mouseMode && !overControl(x, y) ? HardwareInput.exitEdges(x, y, touch.getWidth(), touch.getHeight()) : 0;
             if (exitEdges != 0) root.postDelayed(edgeExit, 40);
             return true;
         }

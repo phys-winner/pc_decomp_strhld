@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"La carpeta «%1$s» no es accesible mediante una ruta directa. ¿Copiarla a\n%2$s?"</string>
     <string name="text_4a88b5ae">"Salida de audio compatible"</string>
     <string name="text_b04108f4">"Para BOOX y dispositivos con cortes de sonido. Puede aumentar la latencia. Reinicia el juego para aplicar el cambio."</string>
+  <string name="text_4d8bc93c" formatted="false">"Actualizaciones"</string>
+  <string name="text_bef1a65a" formatted="false">"Buscar actualizaciones"</string>
+  <string name="text_d8dc5370" formatted="false">"Abrir versión"</string>
+  <string name="text_318c6ad6" formatted="false">"Buscando actualizaciones…"</string>
+  <string name="text_37e4f85a" formatted="false">"El archivo de actualización aún no se ha publicado."</string>
+  <string name="text_4e326aad" formatted="false">"La versión %s está disponible"</string>
+  <string name="text_1d9f3627" formatted="false">"Tienes la última versión."</string>
+  <string name="text_58bdffc4" formatted="false">"No se pudieron buscar actualizaciones. Inténtalo más tarde."</string>
 </resources>

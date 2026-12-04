@@ -121,14 +121,14 @@ def build_input():
     source = ROOT / "tests/GameplayInput.java"
     output = ROOT / "build/gameplay-input"
     classes, dex = output / "classes", output / "dex"
-    android_jar = SDK / "platforms/android-36/android.jar"
+    android_jar = SDK / "platforms/android-37.2/android.jar"
     javac = Path(os.environ.get("JAVA_HOME", "")) / "bin/javac.exe"
     if not javac.is_file():
         found = shutil.which("javac")
         if not found:
             raise RuntimeError("Set JAVA_HOME to a JDK")
         javac = Path(found)
-    d8 = SDK / "build-tools/36.1.0/d8.bat"
+    d8 = SDK / "build-tools/37.0.0/d8.bat"
     digest = hashlib.sha256(source.read_bytes() + str(javac).encode() + str(android_jar).encode()).hexdigest()
     marker, jar = output / "source.sha256", output / "gameplay-input.jar"
     if jar.is_file() and marker.is_file() and marker.read_text() == digest:

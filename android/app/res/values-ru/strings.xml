@@ -563,4 +563,12 @@
   <string name="text_f375a690" formatted="false">"К папке «%1$s» нет прямого доступа по пути. Скопировать её в\n%2$s?"</string>
     <string name="text_4a88b5ae">"Совместимый вывод звука"</string>
     <string name="text_b04108f4">"Для BOOX и устройств с прерыванием звука. Может увеличить задержку. Применяется после перезапуска игры."</string>
+  <string name="text_4d8bc93c" formatted="false">"Обновления"</string>
+  <string name="text_bef1a65a" formatted="false">"Проверить обновления"</string>
+  <string name="text_d8dc5370" formatted="false">"Открыть релиз"</string>
+  <string name="text_318c6ad6" formatted="false">"Проверка обновлений…"</string>
+  <string name="text_37e4f85a" formatted="false">"Файл проверки обновлений ещё не опубликован."</string>
+  <string name="text_4e326aad" formatted="false">"Доступна версия %s"</string>
+  <string name="text_1d9f3627" formatted="false">"Установлена актуальная версия."</string>
+  <string name="text_58bdffc4" formatted="false">"Не удалось проверить обновления. Повторите позже."</string>
 </resources>

@@ -14,8 +14,26 @@ respective owners.
 
 ## Status and features
 
-Current application version: **1.2.1-release**. All three editions are packaged into
+Current application version: **1.2.2-release**. All three editions are packaged into
 one APK, with separate Android processes, settings and save directories.
+
+Changes in 1.2.2-release:
+
+- Saves, settings and campaign progress are no longer damaged when the game is
+  closed, crashes or is stopped by Android while writing: each file is written to
+  a temporary copy and replaces the old one only when complete, and the settings
+  keep a backup copy.
+- Stronghold HD: the goals menu and main menu buttons respond again after the
+  map was zoomed in with a pinch.
+- Buttons in menus and panels are pressed only when the finger is lifted over the
+  same button: sliding off cancels the press, and a small slide inside the button
+  no longer loses it.
+- Importing from a GOG installer now extracts the `help` folder, so the in-game
+  help is no longer empty. Games imported earlier need to be imported again.
+- Launcher settings: the first entry is no longer hidden under the top bar on
+  Android 8-10.
+- Integer division and x87 division and trigonometry (FSIN/FCOS/FSINCOS) of the
+  original engine are translated closer to a real x86 processor.
 
 Changes in 1.2.1-release:
 

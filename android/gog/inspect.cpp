@@ -36,7 +36,7 @@ static bool needed(const std::string &name)
     if (slash != std::string::npos) {
         const std::string directory = lower.substr(0, slash);
         return directory == "aiv" || directory == "binks" || directory == "fx" || directory == "gfx" ||
-               directory == "gfx8" || directory == "gm" || directory == "maps" || directory == "mapsextreme";
+               directory == "gfx8" || directory == "gm" || directory == "help" || directory == "maps" || directory == "mapsextreme";
     }
     if (lower == "stronghold.exe" || lower == "stronghold crusader.exe" || lower == "stronghold_crusader_extreme.exe" ||
         lower == "mss32.dll" || lower == "binkw32.dll") return true;

@@ -3,6 +3,7 @@
 #include "host.h"
 #include "edition.h"
 #include <string.h>
+#include <time.h>
 
 /* Only persistent campaign fields from the original config writer, not live match timers. */
 #ifdef STRONGHOLD_ORIGINAL
@@ -29,13 +30,25 @@ static const struct { uint32_t offset, size; } profile_fields[] = {
 };
 #endif
 static uint8_t profile_progress[512];
-static uint16_t profile_name[250];
-static int profile_ready;
+static uint16_t profile_name[250], profile_pending_name[250];
+static int profile_name_pending;
+static int profile_ready, profile_failure_streak;
+static uint64_t profile_retry_after;
+static uint64_t profile_now(void)
+{
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+}
 
 /* Called on the guest thread: Android can kill the process without the original Exit callback. */
 static void stronghold_profile_frame(uint32_t state, int accept_name)
 {
-    if (state == 0 || state == 3 || state == 26 || state == 40 || state == 48 ||
+    /* HD 460960 selects state 26 after military completion; 460A40 selects
+     * 28/29 after economic completion. State 26 is NOT startup in HD. */
+    if (state == 0 || state == 3 || state == 40 || state == 48 ||
+#ifndef STRONGHOLD_ORIGINAL
+        state == 26 ||
+#endif
         (state == 41 && !accept_name)) return;
     uint8_t progress[sizeof profile_progress];
     size_t size = 0;
@@ -45,21 +58,35 @@ static void stronghold_profile_frame(uint32_t state, int accept_name)
         memcpy(progress + size, GPTR(address), count);
         size += count;
     }
-    int dirty = profile_ready && memcmp(progress, profile_progress, size);
+    /* The first eligible frame must persist, too: a first observation can already
+     * contain a win. Absorbing it as a clean baseline loses that checkpoint. */
+    int dirty = !profile_ready || memcmp(progress, profile_progress, size);
     uint16_t name[250] = {0};
     if (accept_name) {
         if (!void_vm_readable(PROFILE_NAME, sizeof name)) return;
         memcpy(name, GPTR(PROFILE_NAME), sizeof name); name[249] = 0;
-        if (name[0] && memcmp(name, profile_name, sizeof name)) dirty = 1;
+        if (name[0] && (profile_name_pending || memcmp(name, profile_name, sizeof name))) {
+            memcpy(profile_pending_name, name, sizeof name); profile_name_pending = 1;
+        }
     }
-    if (dirty) {
-        void_regs saved; void_regs_save(&saved);
-        void_call_guest(PROFILE_SAVE, 0, NULL, 0);
-        void_regs_load(&saved);
-        if (name[0]) memcpy(profile_name, name, sizeof name);
-        void_log("[profile] saved player name/campaign progress");
+    dirty |= profile_name_pending;
+    if (!dirty || profile_now() < profile_retry_after) return;
+    uint64_t before = void_files_cfg_commits();
+    void_regs saved; void_regs_save(&saved);
+    void_call_guest(PROFILE_SAVE, 0, NULL, 0);
+    void_regs_load(&saved);
+    if (void_files_cfg_commits() == before) {
+        if (!profile_failure_streak) void_log("[profile] config commit failed; retaining dirty progress for retry");
+        profile_failure_streak = 1;
+        profile_retry_after = profile_now() + 2000000000ull;
+        return;
     }
-    if (!profile_ready || dirty) memcpy(profile_progress, progress, size);
+    memcpy(profile_progress, progress, size);
+    if (profile_name_pending) memcpy(profile_name, profile_pending_name, sizeof profile_name);
+    profile_name_pending = 0;
     profile_ready = 1;
+    profile_failure_streak = 0;
+    profile_retry_after = 0;
+    void_log("[profile] saved player name/campaign progress");
 }
 #endif

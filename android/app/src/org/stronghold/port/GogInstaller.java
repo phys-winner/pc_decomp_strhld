@@ -83,7 +83,7 @@ final class GogInstaller {
         List<String> command = new ArrayList<>();
         java.util.Collections.addAll(command, executable(context), "--extract", "--exclude-temp", "--color=0", "--progress=0", "--no-extract-unknown",
                 "--output-dir", target.getAbsolutePath());
-        for (String directory : new String[]{"aiv", "binks", "fx", "gfx", "gfx8", "gm", "maps", "mapsExtreme"}) {
+        for (String directory : new String[]{"aiv", "binks", "fx", "gfx", "gfx8", "gm", "help", "maps", "mapsExtreme"}) {
             command.add("--include"); command.add("/" + directory);
         }
         for (String root : info.roots) { command.add("--include"); command.add("/" + root); }

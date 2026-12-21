@@ -5,6 +5,8 @@
 static int saves, calls, stamp=1234;
 static int key_calls,last_key,last_modifiers;
 static int editor_transitions;
+int void_files_profile_save_allowed(void) { return 1; }
+uint64_t void_files_cfg_commits(void) { return (uint64_t)saves; }
 static int pending_probe;
 int stronghold_dplay_active(void){return 0;}
 int stronghold_dplay_disconnected(void){return 0;}

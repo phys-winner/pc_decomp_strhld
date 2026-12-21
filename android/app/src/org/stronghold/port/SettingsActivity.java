@@ -11,8 +11,6 @@ import android.preference.PreferenceActivity;
 import android.preference.PreferenceCategory;
 import android.preference.PreferenceGroup;
 import android.preference.PreferenceScreen;
-import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Toast;
 
 /** Platform preferences, in the edition's process so live games see changes immediately. */
@@ -30,11 +28,13 @@ public abstract class SettingsActivity extends PreferenceActivity {
         super.onCreate(state);
         LauncherActivity.keepCurrentTask(this);
         I18n.apply(this);
-        /* Like the launcher: the backdrop also fills the camera cutout and bars,
-         * while the action bar and list keep clear of them. */
-        Theme.edgeToEdge(this);
-        View root = ((ViewGroup) getWindow().getDecorView()).getChildAt(0);
-        root.setOnApplyWindowInsetsListener((view, insets) -> Theme.padInsets(view, insets, 0, 0, 0, 0));
+        /* Transparent bars over the backdrop, but the window keeps the framework's own
+         * fitting: the action bar layout places itself below the status bar and the list
+         * below the action bar, clear of the navigation bar and (default cutout mode) of
+         * the camera cutout. An own inset listener on the decor child, as in 1.2.1, replaces
+         * that layout's inset handling; with LAYOUT_STABLE (Android 8-10) the list then
+         * started under the action bar, so its first item was hidden and could not be tapped. */
+        Theme.transparentBars(this);
         setTitle(I18n.t("Настройки · ") + GameFiles.title(edition()));
         getActionBar().setDisplayHomeAsUpEnabled(true);
         preferences = getSharedPreferences("controls-" + edition(), MODE_PRIVATE);

@@ -1287,6 +1287,7 @@ static int current_kind, held, touch_direct = 1, touch_layer;
 static uint32_t aim_build;
 static stronghold_part touch_part;
 static int start_x, start_y;
+static uint32_t start_node;     /* the control under a new UI touch, 0 for none */
 static float start_nx, start_ny, pan_x, pan_y, touch_scale = 1;
 static int smooth_camera = 1;
 
@@ -1312,8 +1313,17 @@ static unsigned press_frame, release_frame, cancel_frame;
 static uint64_t release_ns;
 static pthread_cond_t button_cond = PTHREAD_COND_INITIALIZER;
 
+/* Menus, briefings and statistics present their own unscaled frame: the zoom
+ * of the last match frame must not reach their touches (objectives page). */
+static float world_scale(int w, int h)
+{
+    pthread_mutex_lock(&display_lock);
+    float scale = frame_ready && published_width == w && published_height == h ? published_world_scale : 1;
+    pthread_mutex_unlock(&display_lock);
+    return scale;
+}
 /* A surface point as a frame pixel: through the gesture's interface layer,
- * else the plain aspect fit. The outermost pixels are avoided: the cursor
+ * else through the world scale of the shown match frame. The outermost pixels are avoided: the cursor
  * resting there edge-scrolls (459250). */
 static void frame_point(float nx, float ny, int *x, int *y)
 {
@@ -1322,7 +1332,7 @@ static void frame_point(float nx, float ny, int *x, int *y)
     double fx, fy;
     surface_frame(nx, ny, w, h, &fx, &fy);
     if (touch_layer) part_source(&touch_part, fx, fy, touch_scale, &fx, &fy);
-    else { fx /= published_world_scale; fy /= published_world_scale; }
+    else { float scale = world_scale(w, h); fx /= scale; fy /= scale; }
     *x = (int)fmax(1, fmin(w - 2, fx));
     *y = (int)fmax(1, fmin(h - 2, fy));
 }
@@ -1430,7 +1440,7 @@ static int world_at(int y)
 {
     int w, h;
     void_input_screen_size(&w, &h);
-    return !touch_layer && in_game() && MEM32(DIALOG) == UINT32_MAX && y * published_world_scale < h - HUD_HEIGHT;
+    return !touch_layer && in_game() && MEM32(DIALOG) == UINT32_MAX && y * world_scale(w, h) < h - HUD_HEIGHT;
 }
 static int original_world_kind(void)
 {
@@ -1487,6 +1497,79 @@ static int original_hud_kind(int x,int y)
         if(w>0&&h>0&&x>=left&&x<left+w&&y>=top&&y<top+h)return book?SH_TOUCH_BOOK:SH_TOUCH_RADAR;
     }
     return stronghold_original_build_panel(x,y)?SH_TOUCH_BUILD_PANEL:SH_TOUCH_UI;
+}
+/* The record a press would activate, in the order of the original event pass:
+ * popup18ECCE8, dialog1503CB8 (48E610), then the page owner at ABB974
+ * (4BDDC0/4BDBE0). Geometry only; type 0 records are per-frame handlers. */
+static uint32_t original_widget(uint32_t owner,uint32_t root,int x,int y)
+{
+    if(!owner||!void_vm_readable(owner,12))return 0;
+    uint32_t node=MEM32(owner),page=MEM32(STATE+4),variant=MEM32(STATE+8);
+    for(unsigned n=0;n<2048&&void_vm_readable(node,80);++n,node+=80){
+        uint32_t raw=MEM32(node),skip=MEM32(node+32);
+        if(raw==102||raw==103)return 0;
+        if(raw==8){if(MEM32(0xABB988u))return 0;continue;}
+        if(raw==9){if(MEM32(DIALOG)!=UINT32_MAX)return 0;continue;}
+        if(raw==101){if(MEM32(node+24)==page)return 0;continue;}
+        if(raw==100||raw==0x11000000u){
+            if(raw==100&&MEM32(node+24)==page)continue;
+            if(skip>2048)return 0;
+            node+=80*skip;continue;
+        }
+        if(raw==0x21000000u){
+            if(skip>2048)return 0;
+            uint32_t branch=node+80*(skip+1);
+            for(unsigned v=0;v<128&&void_vm_readable(branch,80)&&MEM32(branch)==0x11000000u;v++){
+                if(MEM32(branch+40)==variant){node=branch;break;}
+                skip=MEM32(branch+32);
+                if(skip>2048)return 0;
+                branch+=80*(skip+1);
+            }
+            continue;
+        }
+        if(raw==7||raw==0x01000000u||(raw&0x04000000u))continue;
+        if(raw&0x08000000u){
+            uint32_t branch=node+80;
+            for(unsigned v=0;v<128&&void_vm_readable(branch,80)&&(MEM32(branch)&0x04000000u);v++,branch+=80)
+                if(MEM32(branch+40)==variant){node=branch;raw=MEM32(node);break;}
+        }
+        uint32_t type=raw&0x7FFFFFu,parent=MEM32(node+76);
+        if((raw&0x80000000u)||!type||type>10||MEM16(node+54)||MEM16(node+56)||!void_vm_readable(parent,12))continue;
+        /* A dialog's owner holds raster offsets while it draws; its root does not. */
+        uint32_t origin=root?root+8:parent+4;
+        int64_t left=(int32_t)MEM32(node+4)+(int64_t)(int32_t)MEM32(origin);
+        int64_t top=(int32_t)MEM32(node+8)+(int64_t)(int32_t)MEM32(origin+4);
+        int w=(int32_t)MEM32(node+12),h=(int32_t)MEM32(node+16);
+        if(w>0&&h>0&&x>=left&&x<left+w&&y>=top&&y<top+h)return node;
+    }
+    return 0;
+}
+static int original_dialog_contains(uint32_t root,int x,int y)
+{
+    int64_t left=(int32_t)MEM32(root+8),top=(int32_t)MEM32(root+12);
+    int w=(int32_t)MEM32(root+16),h=(int32_t)MEM32(root+20);
+    return w>0&&h>0&&x>=left&&x<left+w&&y>=top&&y<top+h;
+}
+static uint32_t original_ui_node(int x,int y)
+{
+    const uint32_t roots[]={0x18ECCE8u,0x1503CB8u};
+    if(!void_vm_readable(STATE,12)||!void_vm_readable(DIALOG,4)||!void_vm_readable(0xABB974u,24))return 0;
+    for(unsigned i=0;i<2;i++){
+        if(!void_vm_readable(roots[i],48)||MEM32(roots[i]+44)==UINT32_MAX)continue;
+        uint32_t node=original_widget(MEM32(roots[i]+36),roots[i],x,y);
+        /* Outside a match an open dialog takes every click. */
+        if(node||!in_game()||original_dialog_contains(roots[i],x,y))return node;
+    }
+    return original_widget(MEM32(0xABB974u),0,x,y);
+}
+/* 4BBF10 runs a control's callback on the left button's down edge. Only the
+ * scroll bars (types 5 and 6) and the radar42D590 read the held button, so
+ * every other record is a button: it is pressed when the finger leaves the
+ * glass over it, and never by a finger that slid off. */
+static int original_button(uint32_t node)
+{
+    uint32_t type=node?MEM32(node)&0x7FFFFFu:0;
+    return type&&type!=5&&type!=6&&MEM32(node+20)!=0x42D590u;
 }
 static void original_hud_action_locked(int action)
 {
@@ -1548,15 +1631,19 @@ void stronghold_touch_enqueue(int action, unsigned sequence, float x, float y, f
         current_kind = world_at(py) ? original_world_kind() : original_hud_kind(px,py);
         current_sequence = sequence; held = 0; stronghold_display_zoom_session();
         start_x = px; start_y = py; start_nx = x; start_ny = y;
+        start_node = world_at(py) ? 0 : original_ui_node(px, py);
         if (button < 0) void_input_mouse_warp(px, py);
         break;
-    case SH_TOUCH_TAP: case SH_TOUCH_DOUBLE_TAP: case SH_TOUCH_UI_CLICK:
-        if(current_kind==SH_TOUCH_MENU&&MEM32(DIALOG)==5&&void_vm_readable(0x1503CB8u,48)) {
-            int left=(int32_t)MEM32(0x1503CC0u),top=(int32_t)MEM32(0x1503CC4u);
-            int width=(int32_t)MEM32(0x1503CC8u),height=(int32_t)MEM32(0x1503CCCu);
-            if(width>0&&height>0&&(px<left||py<top||px>=left+width||py>=top+height)) {
-                release();tap_key(0x1b,0);held=1;break;
-            }
+    case SH_TOUCH_TAP: case SH_TOUCH_DOUBLE_TAP: click(0, px, py); break;
+    case SH_TOUCH_UI_CLICK:
+        /* After a description hold, or over another record than the pressed one. */
+        if(held||original_ui_node(px,py)!=start_node){release();held=1;break;}
+        if(current_kind==SH_TOUCH_MENU&&MEM32(DIALOG)==5&&void_vm_readable(0x1503CB8u,48)&&
+           (int32_t)MEM32(0x1503CC8u)>0&&(int32_t)MEM32(0x1503CCCu)>0) {
+            int from=original_dialog_contains(0x1503CB8u,start_x,start_y);
+            int to=original_dialog_contains(0x1503CB8u,px,py);
+            /* The menu closes only for a tap that never touched it. */
+            if(!to){release();if(!from)tap_key(0x1b,0);held=1;break;}
         }
         click(0, px, py); break;
     case SH_TOUCH_HOLD:
@@ -1599,8 +1686,9 @@ void stronghold_touch_enqueue(int action, unsigned sequence, float x, float y, f
         if (dragging) move_to(px, py);
         break;
     case SH_TOUCH_UI_HOVER:
-        /* A UI drag holds the left button from its start, as a mouse drag does. */
-        if (current_kind!=SH_TOUCH_BUILD_PANEL&&current_kind!=SH_TOUCH_MENU&&free_button && !held && far_from_start(x, y)) { press(0, start_x, start_y); dragging = 1; }
+        /* A UI drag holds the left button from its start, as a mouse drag does.
+         * Buttons act on that press, so they wait for the release instead. */
+        if (!original_button(start_node)&&current_kind!=SH_TOUCH_BUILD_PANEL&&current_kind!=SH_TOUCH_MENU&&free_button && !held && far_from_start(x, y)) { press(0, start_x, start_y); dragging = 1; }
         if (dragging) move_to(px, py);
         else if (button < 0) void_input_mouse_warp(px, py);
         break;
@@ -1608,8 +1696,9 @@ void stronghold_touch_enqueue(int action, unsigned sequence, float x, float y, f
         if(current_kind==SH_TOUCH_RADAR){release();held=1;break;}
         /* Android ended a moved touch: below the drag distance it is still a tap. */
         if (dragging) { move_to(px, py); release(); }
-        else if (!held) click(0, current_kind == SH_TOUCH_MENU ? px : start_x,
-                                  current_kind == SH_TOUCH_MENU ? py : start_y);
+        else if (!held && (!original_button(start_node) || original_ui_node(px, py) == start_node))
+            click(0, current_kind == SH_TOUCH_MENU ? px : start_x,
+                     current_kind == SH_TOUCH_MENU ? py : start_y);
         break;
     case SH_TOUCH_BOX_END:
         if (dragging) { move_to(px, py); release(); }

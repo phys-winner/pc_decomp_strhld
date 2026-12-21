@@ -23,12 +23,13 @@ static char overlay_root[1200];
 static int overlay_enabled;
 int stronghold_mod_count(void) { return overlay_enabled; }
 const char *stronghold_mod_root(int index) { return overlay_enabled && index==0 ? overlay_root : NULL; }
+int void_vm_readable(uint32_t address,uint32_t size) { return address<0x10000u && size<=0x10000u-address; }
 int void_vm_writable(uint32_t address,uint32_t size) { return address<0x10000u && size<=0x10000u-address; }
 uint32_t void_utf8_to_ga(const char *text,uint32_t out,uint32_t cap) { snprintf(GPTR(out),cap,"%s",text); return (uint32_t)strlen(text); }
 uint32_t void_utf8_to_gw(const char *text,uint32_t out,uint32_t cap) {
     uint32_t n=0;while(text[n]&&n+1<cap){MEM16(out+n*2)=(unsigned char)text[n];n++;}MEM16(out+n*2)=0;return n;
 }
-void void_object_release(void_object *o) { if(o->destroy)o->destroy(o);free(o); }
+void void_object_release(void_object *o) { if (--o->refs) return; if(o->destroy)o->destroy(o);free(o); }
 
 /* Mapping bounds are the file layer's responsibility; the VM syscall path
  * is independently exercised by vm16_selfcheck.c against the real kernel. */
@@ -44,7 +45,7 @@ void void_blocking_begin(void) { assert(owned); saved_esp = g_esp; owned = 0; as
 void void_blocking_end(void) { assert(!owned); assert(!pthread_mutex_lock(&machine)); owned = 1; g_esp = saved_esp; }
 char *void_astr_utf8(uint32_t va) { assert(owned); return strdup((char *)GPTR(va)); }
 void_object *void_object_new(int kind, size_t extra) {
-    assert(owned); void_object *o = calloc(1, sizeof *o + extra); assert(o); o->kind = kind; o->data = o + 1; return o;
+    assert(owned); void_object *o = calloc(1, sizeof *o + extra); assert(o); o->refs = 1; o->kind = kind; o->data = o + 1; return o;
 }
 uint32_t void_handle_new(void_object *o) {
     assert(owned); for (int i = 1; i < 64; ++i) if (!objects[i]) { objects[i] = o; return (uint32_t)i; }
@@ -53,7 +54,14 @@ uint32_t void_handle_new(void_object *o) {
 void_object *void_handle_get(uint32_t h, int kind) { assert(owned); return h < 64 && objects[h] && objects[h]->kind == kind ? objects[h] : NULL; }
 int void_handle_close(uint32_t h) {
     assert(owned && h < 64 && objects[h]); void_object *o = objects[h];
-    if (o->destroy) o->destroy(o); free(o); objects[h] = NULL; return 1;
+    objects[h] = NULL;
+    if (--o->refs) return 1;
+    int blocking = o->kind == VOID_OBJ_FILE;
+    if (blocking) void_blocking_begin();
+    if (o->destroy) o->destroy(o);
+    uint32_t error = o->close_error; free(o);
+    if (blocking) void_blocking_end();
+    if (error) { void_set_last_error(error); return 0; } return 1;
 }
 static struct dirent *counting_readdir(DIR *d) {
     ++scans;
@@ -106,7 +114,12 @@ static void mapping_bounds(void) {
 int main(void) {
     assert(mmap((void *)(uintptr_t)VOID_GUEST_BASE, 0x10000, PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == (void *)(uintptr_t)VOID_GUEST_BASE);
-    char root[] = "/data/local/tmp/stronghold-files-XXXXXX"; assert(mkdtemp(root));
+#ifdef __ANDROID__
+    char root[] = "/data/local/tmp/stronghold-files-XXXXXX";
+#else
+    char root[] = "/tmp/stronghold-files-XXXXXX";
+#endif
+    assert(mkdtemp(root));
     char game[1200], data[1200], music[1200], file[1400];
     snprintf(game, sizeof game, "%s/game", root); snprintf(data, sizeof data, "%s/data", root);
     snprintf(music, sizeof music, "%s/fx/music", game); mkdirs(music);

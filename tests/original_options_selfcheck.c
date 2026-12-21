@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <sys/mman.h>
 static int stamp=1234,calls,saves,volumes,closes,cursors,mutes,resumes;
+int void_files_profile_save_allowed(void) { return 1; }
+uint64_t void_files_cfg_commits(void) { return (uint64_t)saves; }
 static int pending_probe;
 void void_log(const char *format,...){(void)format;}
 int void_vm_readable(uint32_t a,uint32_t n){return a>=0x400000&&(uint64_t)a+n<=0x4000000;}

@@ -5,10 +5,14 @@
 #include "../android/host/strings.c"
 #include "../android/host/kernel32.c"
 #include "../android/host/user32.c"
+#define canonicalize registry_canonicalize
 #include "../android/host/system.c"
+#undef canonicalize
 
 uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp, g_cur_func;
 int void_verbose;
+int stronghold_display_capture_active;
+void stronghold_display_written(uint32_t address, unsigned bytes) { (void)address; (void)bytes; }
 static uint32_t last_error;
 void void_set_last_error(uint32_t error) { last_error = error; }
 void void_log(const char *fmt, ...) { (void)fmt; }

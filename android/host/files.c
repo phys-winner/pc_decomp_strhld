@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
 
 #define WIN_MAX_PATH 260
 
@@ -71,6 +72,8 @@ static void add_mount(const char *win, const char *host_fmt, const char *base)
     mkdirs(m->host);
 }
 
+static int save_recover(void);
+
 int void_files_init(const char *game, const char *data)
 {
     struct stat st;
@@ -96,7 +99,7 @@ int void_files_init(const char *game, const char *data)
     char profile[1200];
     snprintf(profile, sizeof profile, "%s/Documents/" GAME_PROFILE "/" GAME_SAVES, data);
     mkdirs(profile);
-    return 1;
+    return save_recover();
 }
 
 /* Normalize a Windows path to "C:\a\b" (no trailing separator, no . or ..).
@@ -356,10 +359,383 @@ uint32_t void_errno_to_win32(int e)
     case ENOMEM: return ERROR_NOT_ENOUGH_MEMORY_;
     case EBADF: return ERROR_INVALID_HANDLE_;
     case EINVAL: return ERROR_INVALID_PARAMETER_;
-    case ENOSPC: return 112u;          /* ERROR_DISK_FULL */
+    case EFBIG: case EDQUOT: case ENOSPC: return 112u;          /* ERROR_DISK_FULL */
     case ENOTEMPTY: return 145u;       /* ERROR_DIR_NOT_EMPTY */
     default: return ERROR_ACCESS_DENIED_;
     }
+}
+
+/* Same-directory replacement: until rename, the old inode remains authoritative.
+ * files.c is edition-local (not a common_code.py HOST candidate). */
+static unsigned long temp_serial;
+static __thread uint64_t cfg_commits;
+static uint64_t transaction_failures;
+enum { CFG_OK, CFG_UNKNOWN };
+static int cfg_state, cfg_started_with_defaults;
+static pthread_mutex_t cfg_probe_lock = PTHREAD_MUTEX_INITIALIZER;
+static int cfg_probe(void);
+int void_files_profile_save_allowed(void);
+static uint64_t save_now(void)
+{
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+/* Cleanup failure in one directory must not disable writes/recovery elsewhere. */
+#define CLEANUP_DIRS 32
+static struct { char dir[2048]; uint64_t retry_after; int warned; } cleanup_dirs[CLEANUP_DIRS];
+static unsigned cleanup_next;
+static pthread_mutex_t cleanup_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned cleanup_slot(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    size_t n = slash ? (size_t)(slash - path) : 0;
+    for (unsigned i = 0; i < CLEANUP_DIRS; ++i)
+        if (strlen(cleanup_dirs[i].dir) == n && !strncmp(cleanup_dirs[i].dir, path, n)) return i;
+    unsigned slot = cleanup_next++ % CLEANUP_DIRS;
+    memset(&cleanup_dirs[slot], 0, sizeof cleanup_dirs[slot]);
+    snprintf(cleanup_dirs[slot].dir, sizeof cleanup_dirs[slot].dir, "%.*s", (int)n, path);
+    return slot;
+}
+static int cleanup_backoff(const char *path)
+{
+    pthread_mutex_lock(&cleanup_lock);
+    unsigned slot = cleanup_slot(path);
+    int backoff = save_now() < cleanup_dirs[slot].retry_after;
+    pthread_mutex_unlock(&cleanup_lock);
+    return backoff;
+}
+static void remove_temp(const char *path)
+{
+    pthread_mutex_lock(&cleanup_lock);
+    unsigned slot = cleanup_slot(path); uint64_t now = save_now();
+    if (now >= cleanup_dirs[slot].retry_after) {
+        if (!unlink(path) || errno == ENOENT) {
+            cleanup_dirs[slot].warned = 0; cleanup_dirs[slot].retry_after = 0;
+        } else {
+            if (!cleanup_dirs[slot].warned)
+                void_log("[save] temp cleanup failed; backing off directory: %s (%d)", path, errno);
+            cleanup_dirs[slot].warned = 1; cleanup_dirs[slot].retry_after = now + 2000000000ull;
+        }
+    }
+    pthread_mutex_unlock(&cleanup_lock);
+}
+uint64_t void_files_cfg_commits(void) { return cfg_commits; }
+uint64_t void_files_transaction_failures(void)
+{ return __atomic_load_n(&transaction_failures, __ATOMIC_RELAXED); }
+
+static int suffix(const char *path, const char *ext)
+{
+    size_t n = strlen(path), m = strlen(ext);
+    return n >= m && !strcasecmp(path + n - m, ext);
+}
+static int save_extension(const char *path)
+{
+    return suffix(path, ".cfg") || suffix(path, ".sav") || suffix(path, ".msv") ||
+        suffix(path, ".sco") || suffix(path, ".dat") || suffix(path, ".map") ||
+        /* Original map serializers also use .tmp (HD 47C72D / Extreme 49389D). */
+        suffix(path, ".tmp");
+}
+static int private_save_name(const char *name)
+{
+    if (suffix(name, ".shtmp")) return 1;
+    size_t n = strlen(name), cut = suffix(name, ".bak") ? 4 : suffix(name, ".damaged") ? 8 : 0;
+    if (!cut || n - cut >= 1024) return 0;
+    char base[1024]; memcpy(base, name, n - cut); base[n - cut] = 0;
+    return save_extension(base);
+}
+
+#ifdef STRONGHOLD_KILL_TEST
+/* Test builds only. The optional filter is an extension, e.g. "7 cfg".
+ * Each process counts matching points; remove the trigger before killing. */
+static unsigned long kill_test_calls;
+static void void_kill_point(const char *stage, const char *path)
+{
+    char trigger[1200], log[1200], filter[32] = {0}; unsigned long nth = 0;
+    snprintf(trigger, sizeof trigger, "%s/kill-point", data_root);
+    snprintf(log, sizeof log, "%s/kill-points.log", data_root);
+    FILE *f = fopen(trigger, "r");
+    if (f) { (void)fscanf(f, "%lu %31s", &nth, filter); fclose(f); }
+    const char *ext = strrchr(path, '.');
+    int match = !filter[0] || (ext && !strcasecmp(ext + 1, filter + (filter[0] == '.')));
+    if (!match) return;
+    ++kill_test_calls;
+    f = fopen(log, "a");
+    if (f) { fprintf(f, "%lu %s %s\n", kill_test_calls, stage, path); fclose(f); }
+    if (nth && kill_test_calls == nth && !unlink(trigger)) { kill(getpid(), SIGKILL); _exit(137); }
+}
+#define KILL_POINT(stage, path) void_kill_point(stage, path)
+#else
+#define KILL_POINT(stage, path) ((void)0)
+#endif
+
+static int temp_open_ex(const char *path, char **name, int mode, int recovery)
+{
+    *name = NULL;
+    if (!recovery && cleanup_backoff(path)) { errno = EAGAIN; return -1; }
+    const char *slash = strrchr(path, '/');
+    size_t dir = slash ? (size_t)(slash - path + 1) : 0;
+    size_t n = dir + 80;
+    *name = malloc(n);
+    if (!*name) { errno = ENOMEM; return -1; }
+    for (int tries = 0; tries < 100; ++tries) {
+        unsigned long serial = __atomic_add_fetch(&temp_serial, 1, __ATOMIC_RELAXED);
+        snprintf(*name, n, "%.*s.sh-%ld-%lu.shtmp", (int)dir, path, (long)getpid(), serial);
+        int fd = open(*name, mode | O_CREAT | O_EXCL | O_CLOEXEC, 0664);
+        if (fd >= 0) return fd;
+        if (errno != EEXIST) break;
+    }
+    int e = errno; free(*name); *name = NULL; errno = e; return -1;
+}
+static int temp_open(const char *path, char **name, int mode)
+{ return temp_open_ex(path, name, mode, 0); }
+/* CREATE_NEW may not replace a generation published after its temp was opened. */
+static int publish_temp(const char *temp, const char *final, int no_replace)
+{
+    if (!no_replace) return rename(temp, final);
+    /* Android API 26..29 app seccomp may kill raw renameat2 with SIGSYS. */
+    struct stat st;
+    if (!lstat(final, &st)) { errno = EEXIST; return -1; }
+    if (errno != ENOENT) return -1;
+    return rename(temp, final);
+}
+static int sync_file(int fd)
+{
+    int r; do { r = fsync(fd); } while (r && errno == EINTR); return r;
+}
+static void sync_parent(const char *path)
+{
+    char *dir = strdup(path); if (!dir) return;
+    char *slash = strrchr(dir, '/');
+    if (slash) { *slash = 0; int fd = open(*dir ? dir : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd >= 0) { (void)sync_file(fd); close(fd); } }
+    free(dir);
+}
+/* Caller has released the machine, or runs before guest startup. */
+static int durable_copy_ex(const char *source, const char *dest, int recovery)
+{
+    int in = open(source, O_RDONLY | O_CLOEXEC);
+    if (in < 0) return -1;
+    char *tmp = NULL; int out = temp_open_ex(dest, &tmp, O_WRONLY, recovery), e = 0;
+    if (out < 0) e = errno;
+    if (!e) KILL_POINT("copy-temp-open", source);
+    char buf[16384];
+    while (!e) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n < 0) { if (errno == EINTR) continue; e = errno; break; }
+        if (!n) break;
+        for (ssize_t at = 0; at < n;) {
+            ssize_t r = write(out, buf + at, (size_t)(n - at));
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) { e = r < 0 ? errno : EIO; break; }
+            at += r;
+        }
+        KILL_POINT("copy-write", source);
+    }
+    if (close(in) && !e) e = errno;
+    if (out >= 0) {
+        KILL_POINT("copy-before-fsync", source);
+        if (!e && sync_file(out)) e = errno;
+        if (close(out) && !e) e = errno;
+    }
+    if (!e) {
+        KILL_POINT("copy-before-rename", source);
+        if (rename(tmp, dest)) e = errno;
+        else { KILL_POINT("copy-after-rename", source); sync_parent(dest); }
+    }
+    if (tmp) { if (e) remove_temp(tmp); free(tmp); }
+    errno = e; return e ? -1 : 0;
+}
+static int durable_copy(const char *source, const char *dest)
+{ return durable_copy_ex(source, dest, 0); }
+#ifdef STRONGHOLD_ORIGINAL
+#define CFG_MODERN_SIZE 826
+#define CFG_LEGACY_SIZE 455
+#define CFG_MODERN_BRANCH 500
+#define CFG_NAME "stronghold.cfg"
+#else
+#define CFG_MODERN_SIZE 1328
+#define CFG_LEGACY_SIZE 957
+#define CFG_MODERN_BRANCH 1000
+#ifdef STRONGHOLD_CLASSIC
+#define CFG_NAME "crusader.cfg"
+#else
+#define CFG_NAME "crusaderExtreme.cfg"
+#endif
+#endif
+/* Reader branches at HD 47EC47 (<500) / Crusader 49649D (<1000).
+ * All fread lengths in those branches total 455/957; modern totals 826/1328.
+ * Do not interpret an arbitrary truncated modern prefix as a legacy config. */
+static int cfg_valid_size(off_t n)
+{ return n >= CFG_MODERN_SIZE || (n >= CFG_LEGACY_SIZE && n < CFG_MODERN_BRANCH); }
+#define CFG_WINDOWS_ROOT "C:\\Users\\Player\\Documents\\" GAME_PROFILE "\\"
+static int profile_cfg_path(const char *path)
+{
+    char expected[1600];
+    snprintf(expected, sizeof expected, "%s/Documents/" GAME_PROFILE "/" CFG_NAME, data_root);
+    return path && !strcasecmp(path, expected);
+}
+static char *cfg_side_path(const char *path, const char *extension)
+{
+    if (profile_cfg_path(path)) {
+        char win[1024]; snprintf(win, sizeof win, CFG_WINDOWS_ROOT CFG_NAME "%s", extension);
+        return to_host(win, NULL, NULL);
+    }
+    char *dest = malloc(strlen(path) + strlen(extension) + 1);
+    if (dest) sprintf(dest, "%s%s", path, extension);
+    return dest;
+}
+static int cfg_preserve(const char *path)
+{
+    if (!suffix(path, ".cfg")) return 0;
+    if (profile_cfg_path(path) && !void_files_profile_save_allowed()) { errno = EACCES; return -1; }
+    struct stat st; if (stat(path, &st)) return errno == ENOENT ? 0 : -1;
+    char *dest = NULL;
+    int r = 0;
+    if (st.st_size == CFG_MODERN_SIZE) {
+        dest = cfg_side_path(path, ".bak");
+        if (!dest) { errno = ENOMEM; return -1; }
+        KILL_POINT("bak-before", path);
+        r = durable_copy(path, dest); KILL_POINT("bak-after", path);
+    } else if (!cfg_valid_size(st.st_size)) {
+        dest = cfg_side_path(path, ".damaged");
+        if (!dest) { errno = ENOMEM; return -1; }
+        struct stat old; if (stat(dest, &old)) r = durable_copy(path, dest);
+    }
+    free(dest); return r;
+}
+static void stale_temps(const char *dir)
+{
+    DIR *d = opendir(dir); if (!d) return;
+    struct dirent *entry;
+    while ((entry = readdir(d))) {
+        const char *name = entry->d_name;
+        if (!suffix(name, ".shtmp")) continue;
+        long pid; unsigned long serial; int end = 0;
+        if (sscanf(name, ".sh-%ld-%lu.shtmp%n", &pid, &serial, &end) != 2 ||
+            name[end] || pid <= 0 || !serial || (long)(pid_t)pid != pid) continue;
+        char canonical[80]; snprintf(canonical, sizeof canonical, ".sh-%ld-%lu.shtmp", pid, serial);
+        if (strcmp(name, canonical) || !(kill((pid_t)pid, 0) < 0 && errno == ESRCH)) continue;
+        char path[2048]; snprintf(path, sizeof path, "%s/%s", dir, name);
+        remove_temp(path);
+    }
+    closedir(d);
+}
+enum { PROBE_ERROR = -1, PROBE_MISSING, PROBE_COMPLETE, PROBE_INVALID };
+/* Read the full inode, not just a plausible length. A short read against its
+ * fstat size, an extra byte after it, or a close error is UNKNOWN I/O. */
+static int cfg_file_probe(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st)) return errno == ENOENT ? PROBE_MISSING : PROBE_ERROR;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return PROBE_ERROR;
+    int e = 0;
+    if (fstat(fd, &st)) e = errno;
+    else if (!S_ISREG(st.st_mode)) e = EIO;
+    off_t left = e ? 0 : st.st_size;
+    char data[16384];
+    while (!e && left > 0) {
+        size_t count = left < (off_t)sizeof data ? (size_t)left : sizeof data;
+        ssize_t n = read(fd, data, count);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { e = n < 0 ? errno : EIO; break; }
+        left -= n;
+    }
+    if (!e) {
+        ssize_t n; do { n = read(fd, data, 1); } while (n < 0 && errno == EINTR);
+        if (n) e = n < 0 ? errno : EAGAIN;
+    }
+    if (close(fd) && !e) e = errno;
+    if (e) { errno = e; return PROBE_ERROR; }
+    return cfg_valid_size(st.st_size) ? PROBE_COMPLETE : PROBE_INVALID;
+}
+/* 1 means genuine first start (both absent), 0 means known readable/recovered
+ * data, -1 means UNKNOWN. Confirmed invalid data retains its .damaged evidence
+ * and the original default-profile behavior; it is not an unknown I/O result. */
+static int cfg_probe_once(void)
+{
+    char *cfg = to_host(CFG_WINDOWS_ROOT CFG_NAME, NULL, NULL);
+    char *bak = to_host(CFG_WINDOWS_ROOT CFG_NAME ".bak", NULL, NULL);
+    char *damaged = to_host(CFG_WINDOWS_ROOT CFG_NAME ".damaged", NULL, NULL);
+    int result = -1, error = ENOMEM;
+    if (!cfg || !bak || !damaged) goto probed;
+    int main_state = cfg_file_probe(cfg);
+    if (main_state == PROBE_ERROR) { error = errno; goto probed; }
+    if (main_state == PROBE_COMPLETE) { result = 0; goto probed; }
+    int backup_state = cfg_file_probe(bak);
+    if (backup_state == PROBE_ERROR) { error = errno; goto probed; }
+    if (main_state == PROBE_MISSING && backup_state == PROBE_MISSING) { result = 1; goto probed; }
+    if (main_state == PROBE_INVALID || (main_state == PROBE_MISSING && backup_state == PROBE_INVALID)) {
+        struct stat st;
+        int preserve = backup_state == PROBE_COMPLETE;
+        if (!preserve && stat(damaged, &st)) {
+            if (errno != ENOENT) { error = errno; goto probed; }
+            preserve = 1;
+        }
+        if (preserve && durable_copy_ex(main_state == PROBE_INVALID ? cfg : bak, damaged, 1)) {
+            error = errno; goto probed;
+        }
+    }
+    if (backup_state == PROBE_COMPLETE) {
+        if (durable_copy_ex(bak, cfg, 1)) { error = errno; goto probed; }
+        if (cfg_file_probe(cfg) != PROBE_COMPLETE) { error = errno ? errno : EIO; goto probed; }
+        void_log("[save] restored previous cfg: %s", cfg);
+    }
+    result = 0;
+probed:
+    free(cfg); free(bak); free(damaged);
+    if (result < 0) errno = error;
+    return result;
+}
+static int cfg_probe(void)
+{
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        int result = cfg_probe_once();
+        if (result >= 0) return result;
+        if (attempt != 9) {
+            struct timespec delay = {0, 100000000};
+            while (nanosleep(&delay, &delay) && errno == EINTR) {}
+        }
+    }
+    return -1;
+}
+/* Called by cfg replacement paths with the guest machine released. Metadata,
+ * read handles and ReadFile never change this startup-only decision. */
+int void_files_profile_save_allowed(void)
+{
+    if (__atomic_load_n(&cfg_state, __ATOMIC_RELAXED) == CFG_OK) return 1;
+    pthread_mutex_lock(&cfg_probe_lock);
+    if (cfg_state == CFG_UNKNOWN) {
+        int probe = cfg_probe();
+        if (probe == 1) {
+            cfg_started_with_defaults = 0;
+            __atomic_store_n(&cfg_state, CFG_OK, __ATOMIC_RELAXED);
+        } else if (probe == 0 && !cfg_started_with_defaults)
+            __atomic_store_n(&cfg_state, CFG_OK, __ATOMIC_RELAXED);
+    }
+    int allowed = cfg_state == CFG_OK;
+    pthread_mutex_unlock(&cfg_probe_lock);
+    return allowed;
+}
+static int save_recover(void)
+{
+    const char *dirs[] = {CFG_WINDOWS_ROOT, CFG_WINDOWS_ROOT GAME_SAVES,
+        CFG_WINDOWS_ROOT "Maps", CFG_WINDOWS_ROOT "MapsExtreme",
+        GAME_INSTALL "\\scores", GAME_INSTALL "\\maps", GAME_INSTALL "\\mapsExtreme"};
+    stale_temps(data_root);
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i) {
+        char *dir = to_host(dirs[i], NULL, NULL);
+        if (dir) { stale_temps(dir); free(dir); }
+    }
+    pthread_mutex_lock(&cfg_probe_lock);
+    int probe = cfg_probe();
+    cfg_started_with_defaults = probe < 0;
+    __atomic_store_n(&cfg_state, probe < 0 ? CFG_UNKNOWN : CFG_OK, __ATOMIC_RELAXED);
+    if (probe < 0)
+        void_log("[save] cfg unavailable after startup retries; RAM may hold defaults: refusing cfg replacement for this session unless both generations become absent");
+    pthread_mutex_unlock(&cfg_probe_lock);
+    /* Recovery/permission/storage failures never abort game startup. */
+    return 1;
 }
 
 /* ----------------------------------------------------------- file objects */
@@ -369,6 +745,9 @@ typedef struct {
     int is_dir;
     char *host_path;
     int delete_on_close;
+    char *temp_path;
+    int failed;
+    int no_replace;
     char line[512];       /* buffered guest console output */
     size_t line_len;
 } file_t;
@@ -376,7 +755,29 @@ typedef struct {
 static void file_destroy(void_object *o)
 {
     file_t *f = (file_t *)o->data;
-    if (f->fd >= 0 && !f->std_stream) close(f->fd);
+    int e = f->failed;
+    if (f->temp_path) {
+        KILL_POINT("before-fsync", f->host_path);
+        if (!e && sync_file(f->fd)) e = errno;
+        if (close(f->fd) && !e) e = errno;
+        if (!e && cfg_preserve(f->host_path)) e = errno;
+        if (!e) {
+            KILL_POINT("before-rename", f->host_path);
+            if (publish_temp(f->temp_path, f->host_path, f->no_replace)) e = errno;
+            else {
+                KILL_POINT("after-rename", f->host_path);
+                sync_parent(f->host_path);
+                if (suffix(f->host_path, ".cfg")) ++cfg_commits;
+            }
+        }
+        if (e) {
+            remove_temp(f->temp_path);
+            __atomic_add_fetch(&transaction_failures, 1, __ATOMIC_RELAXED);
+            void_log("[save] transaction failed: %s (%d)", f->host_path, e);
+        }
+        free(f->temp_path);
+    } else if (f->fd >= 0 && !f->std_stream && close(f->fd)) e = errno;
+    o->close_error = e ? void_errno_to_win32(e) : 0;
     if (f->delete_on_close && f->host_path) unlink(f->host_path);
     free(f->host_path);
 }
@@ -449,7 +850,7 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
         void_set_last_error(ERROR_FILE_NOT_FOUND_); return WIN_INVALID_HANDLE;
     }
     int parent_ok = 0, fd = -1, error = 0, directory = 0, exists = 0;
-    char *host = NULL;
+    char *host = NULL, *temp = NULL;
     void_blocking_begin();
     host = disposition == OPEN_EXISTING_ && !(access & (GENERIC_WRITE_ | FILE_WRITE_DATA_ | FILE_APPEND_DATA_ | 0x10000000u))
         ? to_read_host(norm, &parent_ok, 0) : to_host(norm, &parent_ok, NULL);
@@ -473,7 +874,18 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
         default: error = ERROR_INVALID_PARAMETER_; goto opened;
         }
         if ((oflags & O_CREAT) && !write) oflags = (oflags & ~O_ACCMODE) | O_RDWR;
-        fd = open(host, oflags, 0664);
+        if (!write && save_extension(host) && (disposition == CREATE_ALWAYS_ || disposition == TRUNCATE_EXISTING_)) {
+            error = ERROR_ACCESS_DENIED_; goto opened;
+        }
+        int staged = write && !(flags & FILE_FLAG_DELETE_ON_CLOSE_) && save_extension(host) &&
+            (disposition == CREATE_ALWAYS_ || disposition == TRUNCATE_EXISTING_ || disposition == CREATE_NEW_);
+        if (staged) {
+            if (profile_cfg_path(host) && !void_files_profile_save_allowed()) { errno = EACCES; fd = -1; }
+            else if (disposition == CREATE_NEW_ && exists) { errno = EEXIST; fd = -1; }
+            else if (disposition == TRUNCATE_EXISTING_ && !exists) { errno = ENOENT; fd = -1; }
+            else { fd = temp_open(host, &temp, oflags & O_ACCMODE);
+                if (fd >= 0) KILL_POINT("temp-open", host); }
+        } else fd = open(host, oflags, 0664);
     }
     if (fd < 0) {
         int e = errno;
@@ -488,6 +900,8 @@ opened:
     uint32_t h = file_handle(fd, host, 0);
     file_t *f = file_get(h);
     f->is_dir = directory;
+    f->temp_path = temp;
+    f->no_replace = disposition == CREATE_NEW_;
     if (flags & FILE_FLAG_DELETE_ON_CLOSE_) f->delete_on_close = 1;
     VLOG("[void] CreateFile(%s) -> %s handle %08X", path, host, h);
     free(host);
@@ -606,15 +1020,17 @@ WINAPI_EXPORT(K32, ReadFile, 5)
     if (size && !void_vm_writable(buffer, size)) { void_set_last_error(998u); return 0; }  /* ERROR_NOACCESS */
     ssize_t got;
     int blocking = size >= 65536;
+    int fd = blocking ? dup(f->fd) : f->fd;
+    if (fd < 0) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
+    off_t offset = overlapped ? (off_t)((uint64_t)MEM32(overlapped + 8) | ((uint64_t)MEM32(overlapped + 12) << 32)) : 0;
     if (blocking) void_blocking_begin();
     if (overlapped) {
-        off_t offset = (off_t)MEM32(overlapped + 8) | ((off_t)MEM32(overlapped + 12) << 32);
-        got = pread(f->fd, GPTR(buffer), size, offset);
+        got = pread(fd, GPTR(buffer), size, offset);
     } else {
         size_t total = 0;
         got = 0;
         while (total < size) {
-            ssize_t r = read(f->fd, (uint8_t *)GPTR(buffer) + total, size - total);
+            ssize_t r = read(fd, (uint8_t *)GPTR(buffer) + total, size - total);
             if (r < 0) { if (errno == EINTR) continue; got = -1; break; }
             if (r == 0) break;
             total += (size_t)r;
@@ -622,7 +1038,7 @@ WINAPI_EXPORT(K32, ReadFile, 5)
         if (got >= 0) got = (ssize_t)total;
     }
     int e = errno;
-    if (blocking) void_blocking_end();
+    if (blocking) { close(fd); void_blocking_end(); }
     if (got < 0) { void_set_last_error(void_errno_to_win32(e)); return 0; }
     if (read_out) MEM32(read_out) = (uint32_t)got;
     if (overlapped) { MEM32(overlapped) = 0; MEM32(overlapped + 4) = (uint32_t)got; }
@@ -640,15 +1056,33 @@ WINAPI_EXPORT(K32, WriteFile, 5)
         if (written_out) MEM32(written_out) = size;
         return 1;
     }
-    ssize_t put;
-    if (overlapped) {
-        off_t offset = (off_t)MEM32(overlapped + 8) | ((off_t)MEM32(overlapped + 12) << 32);
-        put = pwrite(f->fd, GPTR(buffer), size, offset);
-    } else {
-        put = write(f->fd, GPTR(buffer), size);
+    if (!void_vm_readable(buffer, size) || (overlapped && !void_vm_writable(overlapped, 20))) {
+        if (f->temp_path) f->failed = EFAULT;
+        void_set_last_error(998u); return 0;
     }
-    if (put < 0) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
-    if (written_out) MEM32(written_out) = (uint32_t)put;
+    off_t offset = overlapped ? (off_t)((uint64_t)MEM32(overlapped + 8) | ((uint64_t)MEM32(overlapped + 12) << 32)) : 0;
+    size_t total = 0; int e = 0;
+    /* Keep the machine: guest buffers and this handle remain pinned for the write.
+     * Slow commit/copy/fsync uses host-owned data and releases it at final close. */
+    while (total < size) {
+        size_t chunk = size - total;
+#ifdef STRONGHOLD_KILL_TEST
+        if (!total && chunk > 1) chunk /= 2;
+#endif
+        ssize_t n = overlapped ? pwrite(f->fd, (uint8_t *)GPTR(buffer) + total, chunk, offset + total) :
+            write(f->fd, (uint8_t *)GPTR(buffer) + total, chunk);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { e = n < 0 ? errno : EIO; break; }
+        total += (size_t)n;
+        if (f->temp_path && total < size) KILL_POINT("write-part", f->host_path);
+    }
+    if (f->temp_path) {
+        if (e && !f->failed) f->failed = e;
+        KILL_POINT("write-done", f->host_path);
+    }
+    if (written_out) MEM32(written_out) = (uint32_t)total;
+    if (overlapped) { MEM32(overlapped) = e ? 0xC0000001u : 0; MEM32(overlapped + 4) = (uint32_t)total; }
+    if (e) { void_set_last_error(void_errno_to_win32(e)); return 0; }
     return 1;
 }
 
@@ -705,14 +1139,23 @@ WINAPI_EXPORT(K32, GetFileType, 1)
     return f->std_stream ? 2u : 1u;    /* FILE_TYPE_CHAR / FILE_TYPE_DISK */
 }
 
-WINAPI_EXPORT(K32, FlushFileBuffers, 1) { return file_get(ARG(0)) ? 1u : 0u; }
+WINAPI_EXPORT(K32, FlushFileBuffers, 1)
+{
+    file_t *f = file_get(ARG(0));
+    if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
+    if (f->std_stream) return 1;
+    int r = sync_file(f->fd), e = r ? errno : 0;
+    if (e && f->temp_path) f->failed = e;
+    if (e) { void_set_last_error(void_errno_to_win32(e)); return 0; }
+    return 1;
+}
 
 WINAPI_EXPORT(K32, SetEndOfFile, 1)
 {
     file_t *f = file_get(ARG(0));
     if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
     off_t pos = lseek(f->fd, 0, SEEK_CUR);
-    if (pos < 0 || ftruncate(f->fd, pos)) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
+    if (pos < 0 || ftruncate(f->fd, pos)) { if (f->temp_path) f->failed = errno; void_set_last_error(void_errno_to_win32(errno)); return 0; }
     return 1;
 }
 
@@ -1007,6 +1450,7 @@ static uint32_t find_first(const char *pattern_path, uint32_t out, int wide)
     int match_all = !strcmp(pattern, "*") || !strcmp(pattern, "*.*");
     struct dirent *e;
     while ((e = readdir(d))) {
+        if (private_save_name(e->d_name)) continue;
         if (match_all || !fnmatch(pattern, e->d_name, FNM_CASEFOLD) ||
             (pattern[0] && pattern[strlen(pattern) - 1] == '.' && !strchr(e->d_name, '.'))) {
             f->names = (char **)realloc(f->names, sizeof(char *) * (size_t)(f->count + 1));
@@ -1019,6 +1463,7 @@ static uint32_t find_first(const char *pattern_path, uint32_t out, int wide)
         DIR *mod = overlay ? opendir(overlay) : NULL;
         if (mod) {
             while ((e = readdir(mod))) {
+                if (private_save_name(e->d_name)) continue;
                 if (!match_all && fnmatch(pattern, e->d_name, FNM_CASEFOLD)) continue;
                 int duplicate = 0;
                 for (int n = 0; n < f->count; n++) if (!strcasecmp(f->names[n], e->d_name)) { duplicate = 1; break; }

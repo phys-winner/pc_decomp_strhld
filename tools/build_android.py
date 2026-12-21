@@ -62,6 +62,34 @@ XMM_LOCAL = (b"#undef _xmm\n#undef RECOMP_XMM_OUT\n#undef RECOMP_XMM_IN\n#define
              b"#define RECOMP_XMM_IN() memcpy(l_xmm, g_xmm, sizeof l_xmm)\n")
 XMM_GLOBAL = (b"#undef _xmm\n#undef RECOMP_XMM_OUT\n#undef RECOMP_XMM_IN\n#define _xmm g_xmm\n"
               b"#define RECOMP_XMM_OUT() ((void)0)\n#define RECOMP_XMM_IN() ((void)0)\n")
+# The lift32 math test compiles one localized status probe. The Android build
+# still keeps the global x87 stack and does not apply these bytes.
+FPU_LOCAL = (b"#undef _st\n#undef _fp_top\n#define _st l_st\n#define _fp_top l_fp_top\n"
+             b"#undef fp_occupy\n#define fp_occupy(i) lift32_occupy(&l_fpu_tw, &l_fp_top, &g_fpu_top_bias, (i))\n"
+             b"#undef lift32_status\n"
+             b"#define lift32_status() ((uint16_t)((lift32_status() & ~0x3800u) | "
+             b"(((g_fpu_top_bias - (unsigned)l_fp_top) & 7u) << 11)))\n"
+             b"#undef fp_push\n#undef fp_pop\n#undef fp_xch\n"
+             b"#define fp_push(v) fp_push_tagged_local_impl(l_st, l_st_i64, &l_fp_top, &l_fpu_tw, &g_fpu_top_bias, (v))\n"
+             b"#define fp_pop() fp_pop_tagged_local_impl(l_st, l_st_i64, &l_fp_top, &l_fpu_tw, &g_fpu_top_bias)\n"
+             b"#define fp_xch(i) (fp_xch_local_impl(l_st, l_st_i64, (i)), lift32_clear_c1())\n"
+             b"#undef RECOMP_FP_OUT\n#undef RECOMP_FP_IN\n"
+             b"#define RECOMP_FP_OUT() (memcpy(g_st, l_st, sizeof l_st), "
+             b"memcpy(g_st_i64, l_st_i64, sizeof l_st_i64), g_fp_top = l_fp_top, "
+             b"g_fpu_tw = l_fpu_tw)\n"
+             b"#define RECOMP_FP_IN() (memcpy(l_st, g_st, sizeof l_st), "
+             b"memcpy(l_st_i64, g_st_i64, sizeof l_st_i64), l_fp_top = g_fp_top, l_fpu_tw = g_fpu_tw)\n")
+FPU_GLOBAL = (b"#undef _st\n#undef _fp_top\n#define _st g_st\n#define _fp_top g_fp_top\n"
+              b"#undef fp_occupy\n#define fp_occupy(i) lift32_occupy(&g_fpu_tw, &g_fp_top, &g_fpu_top_bias, (i))\n"
+              b"#undef lift32_status\n"
+              b"#undef RECOMP_FP_DEPTH\n#undef RECOMP_FP_EMPTY_WORD\n#undef RECOMP_FP_TAG_WORD\n"
+              b"#undef fp_push\n#undef fp_pop\n#undef fp_xch\n"
+              b"#define fp_push(v) fp_push_impl(_st, &_fp_top, (v))\n"
+              b"#define fp_pop() fp_pop_impl(_st, &_fp_top)\n"
+              b"#define fp_xch(i) do { double _t = _st[0]; _st[0] = _st[i]; _st[i] = _t; "
+              b"int64_t _ti = g_st_i64[0]; g_st_i64[0] = g_st_i64[i]; g_st_i64[i] = _ti; lift32_clear_c1(); } while (0)\n"
+              b"#undef RECOMP_FP_OUT\n#undef RECOMP_FP_IN\n"
+              b"#define RECOMP_FP_OUT() ((void)0)\n#define RECOMP_FP_IN() ((void)0)\n")
 
 
 def localize_sse(text):
@@ -491,6 +519,7 @@ def compile_one(source, obj, flags, fingerprint, cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) - 4))
+    parser.add_argument("--kill-test", action="store_true", help="Enable SIGKILL transaction probes in an isolated -killtest build directory")
     parser.add_argument("--host-only", action="store_true", help="Recompile host sources and relink only")
     parser.add_argument("--edition", choices=("extreme", "classic", "stronghold"), default="extreme")
     parser.add_argument("--shared", action="store_true", help="Link the selected edition's APK library instead of its shell executable")
@@ -519,7 +548,9 @@ def main():
     # memory plainly (first location on the Redmi Note 8 Pro: 37-43 fps against
     # 33-39 with both off). The upstream modes build in their own directories
     # (build/arm64-globalregs, build/arm64-volatilemem, ...) for A/B runs.
-    global OUT, GENERATED_FLAGS, MODULES, EDITION, _display_hook_count
+    global OUT, GENERATED_FLAGS, HOST_FLAGS, MODULES, EDITION, _display_hook_count
+    if args.kill_test:
+        HOST_FLAGS = HOST_FLAGS + ["-DSTRONGHOLD_KILL_TEST"]
     EDITION = args.edition
     MODULES = (EXE_MODULE[EDITION], "mss", "bink")
     GENERATED_FLAGS = (GENERATED_FLAGS + ([] if args.global_regs else ["-DRECOMP_LOCAL_REGS"]) +
@@ -528,6 +559,8 @@ def main():
                                       ("pgogen", args.pgo_generate)) if on]
     # STRONGHOLD_BUILD_DIR gives a parallel workstream its own objects, cache and libraries.
     base = os.environ.get("STRONGHOLD_BUILD_DIR", "build/arm64")
+    if args.kill_test:
+        base += "-killtest"
     OUT = ROOT / base
     if upstream:
         OUT = ROOT / (base + "-" + "-".join(upstream))
@@ -543,7 +576,9 @@ def main():
     cache_path = OUT / "objects.json"
     cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
     compiler_sha = sha_file(CLANG)
-    runtime_headers = [ROOT / "android/runtime/recomp_types.h"]
+    runtime_dir = ROOT / "android/runtime"
+    runtime_headers = [runtime_dir / "recomp_types.h",
+                       *sorted(p for p in runtime_dir.glob("*.h") if p.name != "recomp_types.h")]
     # A module's sources see the runtime and their own headers; the merged
     # dispatch table (last module) sees every module's headers.
     engine_headers = [ROOT / "android/host" / name for name in ("touch.h", "touch_api.h", "display.h")]
@@ -568,8 +603,10 @@ def main():
         common_header = common_code.materialize(OUT / "common/recomp_types.h",
                                                   header.replace(hidden, b"#define VOID_HIDDEN"))
         common_flags = ["-I" + common_header.parent.as_posix()]
-        common_runtime_digest = header_digest([common_header])
-        common_host_digest = header_digest([common_header, *host_headers])
+        # Same runtime set as module_digest above: instruction_math.h must
+        # rebuild engine_leaves.o and the shared host objects on its own.
+        common_runtime_digest = header_digest([common_header, *runtime_headers])
+        common_host_digest = header_digest([common_header, *runtime_headers, *host_headers])
         shared_host_sources = common_code.shared_host_sources(
             CLANG, ROOT / "android/host", HOST_FLAGS + ["-DVOID_ANDROID_APP"],
             [host_edition_flags(edition) for edition in EXE_MODULE])

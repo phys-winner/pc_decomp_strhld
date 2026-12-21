@@ -65,6 +65,8 @@ extern VOID_HIDDEN uint32_t g_ebx, g_esi, g_edi, g_ebp;
 extern VOID_HIDDEN double   g_st[8];
 extern VOID_HIDDEN int      g_fp_top;
 extern VOID_HIDDEN uint16_t g_fpu_cw;
+extern uint16_t g_fpu_sw, g_fpu_tw;
+extern unsigned g_fpu_top_bias;
 
 /* The arithmetic flags a function RETURNS with. The lazy flag state is local
  * to each lifted function, but assembly and the CRT return results in flags:
@@ -108,6 +110,9 @@ extern const uint32_t recomp_dispatch_count;
  * Register Name Aliases (used in generated code)
  * ============================================================ */
 
+#define RECOMP_FP_OUT() ((void)0)
+#define RECOMP_FP_IN() ((void)0)
+
 #if defined(RECOMP_GENERATED_CODE) && defined(RECOMP_LOCAL_REGS)
 /* RECOMP_LOCAL_REGS: each lifted function works on local copies of the eight
  * registers, loaded on entry and written back before every call, tail call
@@ -125,8 +130,8 @@ extern const uint32_t recomp_dispatch_count;
 #define edi l_edi
 #define ebp l_ebp
 #define RECOMP_REGS_LOCALS uint32_t l_eax = g_eax, l_ecx = g_ecx, l_edx = g_edx, l_ebx = g_ebx, l_esp = g_esp, l_esi = g_esi, l_edi = g_edi, l_ebp = g_ebp;
-#define RECOMP_REGS_OUT() (g_eax = l_eax, g_ecx = l_ecx, g_edx = l_edx, g_ebx = l_ebx, g_esp = l_esp, g_esi = l_esi, g_edi = l_edi, g_ebp = l_ebp, RECOMP_XMM_OUT())
-#define RECOMP_REGS_IN() (l_eax = g_eax, l_ecx = g_ecx, l_edx = g_edx, l_ebx = g_ebx, l_esp = g_esp, l_esi = g_esi, l_edi = g_edi, l_ebp = g_ebp, RECOMP_XMM_IN())
+#define RECOMP_REGS_OUT() (g_eax = l_eax, g_ecx = l_ecx, g_edx = l_edx, g_ebx = l_ebx, g_esp = l_esp, g_esi = l_esi, g_edi = l_edi, g_ebp = l_ebp, RECOMP_XMM_OUT(), RECOMP_FP_OUT())
+#define RECOMP_REGS_IN() (l_eax = g_eax, l_ecx = g_ecx, l_edx = g_edx, l_ebx = g_ebx, l_esp = g_esp, l_esi = g_esi, l_edi = g_edi, l_ebp = g_ebp, RECOMP_XMM_IN(), RECOMP_FP_IN())
 /* The SSE file travels the same way in the bodies that use it:
  * tools/build_android.py wraps each of them in definitions that make _xmm a
  * local l_xmm[8] and these two macros copy it (generated code indexes the
@@ -135,8 +140,8 @@ extern const uint32_t recomp_dispatch_count;
 #define RECOMP_XMM_IN() ((void)0)
 #else
 #define RECOMP_REGS_LOCALS
-#define RECOMP_REGS_OUT() ((void)0)
-#define RECOMP_REGS_IN() ((void)0)
+#define RECOMP_REGS_OUT() RECOMP_FP_OUT()
+#define RECOMP_REGS_IN() RECOMP_FP_IN()
 #endif
 
 #if defined(RECOMP_GENERATED_CODE) && !defined(RECOMP_LOCAL_REGS)
@@ -993,21 +998,63 @@ static inline uint32_t sse_cmp_pred(double a, double b, int p) {
 #define RECOMP_SHARED_DATA __attribute__((weak))
 extern VOID_HIDDEN int64_t g_st_i64[8];
 
-static inline void fp_push_impl(double* st, int* top, double val) {
-    /* Shift stack down, push new value */
-    for (int i = 7; i > 0; i--) { st[i] = st[i-1]; g_st_i64[i] = g_st_i64[i-1]; }
+static inline void fp_push_local_impl(double* st, int64_t* shadow, int* top, double val) {
+    for (int i = 7; i > 0; i--) { st[i] = st[i-1]; shadow[i] = shadow[i-1]; }
     st[0] = val;
-    g_st_i64[0] = 0;
+    shadow[0] = 0;
     (*top)++;
 }
 
-static inline double fp_pop_impl(double* st, int* top) {
+static inline double fp_pop_local_impl(double* st, int64_t* shadow, int* top) {
     double val = st[0];
-    for (int i = 0; i < 7; i++) { st[i] = st[i+1]; g_st_i64[i] = g_st_i64[i+1]; }
-    st[7] = 0.0;
-    g_st_i64[7] = 0;
+    int64_t popped_shadow = shadow[0];
+    for (int i = 0; i < 7; i++) { st[i] = st[i+1]; shadow[i] = shadow[i+1]; }
+    /* Pop marks a physical slot empty; its payload remains observable after FLDENV. */
+    st[7] = val;
+    shadow[7] = popped_shadow;
     (*top)--;
     return val;
+}
+
+static inline void lift32_clear_c1(void);
+static inline void fp_push_impl(double* st, int* top, double val) {
+    fp_push_local_impl(st, g_st_i64, top, val);
+    lift32_clear_c1();
+    unsigned p=(g_fpu_top_bias-(unsigned)*top)&7;
+    if(((g_fpu_tw>>(2*p))&3)!=3) { --*top; g_fpu_top_bias=(g_fpu_top_bias-1)&7; }
+    g_fpu_tw &= ~(3u<<(2*p));
+}
+
+static inline double fp_pop_impl(double* st, int* top) {
+    unsigned p=(g_fpu_top_bias-(unsigned)*top)&7;
+    unsigned empty=((g_fpu_tw>>(2*p))&3)==3;
+    g_fpu_tw |= 3u<<(2*p);
+    double value=fp_pop_local_impl(st, g_st_i64, top);
+    if(empty) { ++*top; g_fpu_top_bias=(g_fpu_top_bias+1)&7; }
+    return value;
+}
+
+static inline void fp_push_tagged_local_impl(double* st, int64_t* shadow, int* top,
+                                              uint16_t* tags, unsigned *bias, double val) {
+    fp_push_local_impl(st,shadow,top,val);
+    lift32_clear_c1();
+    unsigned p=(*bias-(unsigned)*top)&7;
+    if(((*tags>>(2*p))&3)!=3) { --*top; *bias=(*bias-1)&7; }
+    *tags &= ~(3u<<(2*p));
+}
+static inline double fp_pop_tagged_local_impl(double* st, int64_t* shadow, int* top,
+                                              uint16_t* tags, unsigned *bias) {
+    unsigned p=(*bias-(unsigned)*top)&7;
+    unsigned empty=((*tags>>(2*p))&3)==3;
+    *tags |= 3u<<(2*p);
+    double value=fp_pop_local_impl(st,shadow,top);
+    if(empty) { ++*top; *bias=(*bias+1)&7; }
+    return value;
+}
+
+static inline void fp_xch_local_impl(double* st, int64_t* shadow, int i) {
+    double value = st[0]; st[0] = st[i]; st[i] = value;
+    int64_t integer = shadow[0]; shadow[0] = shadow[i]; shadow[i] = integer;
 }
 
 #define fp_push(val) fp_push_impl(_st, &_fp_top, (val))
@@ -1018,7 +1065,7 @@ static inline double fp_pop_impl(double* st, int* top) {
     fp_push((double)_pv); g_st_i64[0] = _pv; } while (0)
 /* fxch st(i), keeping each slot's shadow with its value. */
 #define fp_xch(i) do { double _t = _st[0]; _st[0] = _st[i]; _st[i] = _t; \
-    int64_t _ti = g_st_i64[0]; g_st_i64[0] = g_st_i64[i]; g_st_i64[i] = _ti; } while (0)
+    int64_t _ti = g_st_i64[0]; g_st_i64[0] = g_st_i64[i]; g_st_i64[i] = _ti; lift32_clear_c1(); } while (0)
 
 /* fist/fistp round by the control word's RC field (bits 10-11), not by C's
  * truncating cast. MSVC's __ftol sets chop before its fistp, so a plain cast
@@ -1283,5 +1330,7 @@ void recomp_dump_trace(const char* why);
     static int _warned = 0; \
     if (!_warned) { fprintf(stderr, "STUB: %s called\n", name); _warned = 1; } \
 } while(0)
+
+#include "instruction_math.h"
 
 #endif /* RECOMP_TYPES_H */

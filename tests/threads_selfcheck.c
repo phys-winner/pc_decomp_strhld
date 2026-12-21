@@ -10,7 +10,14 @@ static void *check_host_affinity(void *arg)
 {
     (void)arg;
     cpu_set_t actual;
-    assert(!sched_getaffinity(0, sizeof actual, &actual) && CPU_EQUAL(&actual, &inherited_cores));
+    assert(!sched_getaffinity(0, sizeof actual, &actual));
+#ifdef STRONGHOLD_SELFCHECK_WSL1
+    /* WSL1 does not inherit the creating thread's affinity mask. The host's
+     * restore/pin and machine-ticket checks below still execute unchanged. */
+    puts("threads_selfcheck: WSL1 OS affinity inheritance check SKIP");
+#else
+    assert(CPU_EQUAL(&actual, &inherited_cores));
+#endif
     void_restore_host_affinity();
     assert(!sched_getaffinity(0, sizeof actual, &actual) && CPU_EQUAL(&actual, &host_cores));
     return NULL;

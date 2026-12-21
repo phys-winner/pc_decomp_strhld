@@ -39,6 +39,15 @@ class CheckedLifter(Lifter):
         return predicates.get(condition, condition)
 
     def lift_instruction(self, instruction):
+        self._begin_instruction(instruction)
+        try:
+            return self._checked_instruction(instruction)
+        finally:
+            self._address16 = False
+            self._math_memory = False
+            self._safe_mmx_memory = False
+
+    def _checked_instruction(self, instruction):
         mnemonic = instruction.mnemonic.split()[-1]
         if mnemonic == 'pushf':
             return [f'esp -= 2; MEM16(esp) = (uint16_t)recomp_eflags(_flag_k, _flag_a, _flag_b, _cf, _df); '
@@ -48,22 +57,18 @@ class CheckedLifter(Lifter):
             return [f'{{ uint32_t _fl = (recomp_eflags(_flag_k, _flag_a, _flag_b, _cf, _df) & 0xffff0000u) | MEM16(esp); '
                     f'esp += 2; _flag_k = FK_EFLAGS; _flag_a = _fl; _flag_b = 0; '
                     f'_cf = _fl & 1u; _df = (_fl & 0x400u) ? -1 : 1; }} /* 0x{instruction.address:08X}: popf */']
-        if mnemonic in ("fsave", "fnsave", "frstor", "fstenv", "fnstenv", "fldenv",
-                        "fxsave", "fxsave64", "fxrstor", "fxrstor64"):
+        if mnemonic in ("fxsave", "fxsave64", "fxrstor", "fxrstor64"):
             # No complete x87 memory/environment model exists; never silently discard it.
             text = instruction.mnemonic + " " + instruction.op_str
             return [f"void_lift_trap(0x{instruction.address:08X}u, {json.dumps(text)});"]
-        if mnemonic in ("fclex", "fnclex"):
-            # shortcut: no pending exceptions exist in this model; extend when unmasked x87 exceptions are modeled.
-            return [f"/* clear pending x87 exceptions: none modeled */ /* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */"]
         if mnemonic == "pause":
             # Spin-wait hint. The spinning loop's back edge already yields the machine.
             return [f"/* pause */ /* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */"]
         if mnemonic in ("fprem", "fprem1"):
             if instruction.operands:
                 return [f'void_lift_trap(0x{instruction.address:08X}u, "unsupported FPREM operands");']
-            return [f"void_fpu_remainder(0x{instruction.address:08X}u, {int(mnemonic == 'fprem1')}); "
-                    f"/* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */"]
+            return [f"{{ g_st_i64[0] = 0; /* invalidate FILD shadow */ void_fpu_remainder(0x{instruction.address:08X}u, {int(mnemonic == 'fprem1')}); "
+                    f"/* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */ }}"]
         if mnemonic in ("movsb", "movsw", "movsd"):
             prefixes = []
             for byte in instruction.bytes:
@@ -396,12 +401,24 @@ def emit_dispatch(destination, addresses, headers):
 
 
 if __name__ == "__main__":
-    from types import SimpleNamespace
+    import capstone
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+    md.detail = True
     checked = CheckedLifter()
-    for mnemonic in ("fnsave", "frstor", "fnstenv", "fxrstor"):
-        instruction = SimpleNamespace(address=0x00401000, mnemonic=mnemonic, op_str="[eax]")
-        assert checked.lift_instruction(instruction) == [
-            f'void_lift_trap(0x00401000u, "{mnemonic} [eax]");']
-    assert "void_lift_trap" not in "\n".join(checked.lift_instruction(
-        SimpleNamespace(address=0x00401000, mnemonic="fnclex", op_str="")))
-    print("CheckedLifter x87 environment traps: PASS")
+    # Real encodings. The environment ops go through the vendor lifter (lift32_env);
+    # FNCLEX clears the sticky status (lift32_fnclex). FXSAVE/FXRSTOR stay traps.
+    samples = (
+        ("dd30", "lift32_env"),
+        ("dd20", "lift32_env"),
+        ("d930", "lift32_env"),
+        ("dbe2", "lift32_fnclex();"),
+        ("0fae08", "void_lift_trap"),
+    )
+    for raw, expect in samples:
+        instruction = next(md.disasm(bytes.fromhex(raw), 0x00401000))
+        text = "\n".join(checked.lift_instruction(instruction))
+        if expect not in text:
+            raise SystemExit(f"{instruction.mnemonic}: expected {expect} in {text}")
+        if instruction.mnemonic in ("fnclex", "fclex", "fnsave", "frstor", "fnstenv") and "void_lift_trap" in text:
+            raise SystemExit(f"{instruction.mnemonic} still traps: {text}")
+    print("CheckedLifter x87 environment: PASS")

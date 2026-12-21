@@ -130,6 +130,7 @@ static void_thread *thread_new(uint32_t guest_stack)
     t->regs.esp = t->stack_hi - 0x100;
     t->regs.fs = tib;
     t->regs.fpu_cw = 0x027F;
+    t->regs.fpu_tw = 0xffff;
     t->regs.fpu_cmp = 1;
     t->regs.mxcsr = 0x1F80;
     pthread_mutex_lock(&threads_lock);
@@ -274,17 +275,22 @@ void_object *void_object_new(int kind, size_t extra)
     return o;
 }
 
-void void_object_release(void_object *o)
+static uint32_t object_release_result(void_object *o)
 {
-    if (!o) return;
+    if (!o) return 0;
     pthread_mutex_lock(&handle_lock);
     int last = --o->refs == 0;
     pthread_mutex_unlock(&handle_lock);
     if (last) {
         if (o->destroy) o->destroy(o);
+        uint32_t error = o->close_error;
         free(o);
+        return error;
     }
+    return 0;
 }
+
+void void_object_release(void_object *o) { (void)object_release_result(o); }
 
 uint32_t void_handle_new(void_object *o)
 {
@@ -331,8 +337,14 @@ int void_handle_close(uint32_t h)
     void_object *o = i ? handles[i] : NULL;
     if (o) handles[i] = NULL;
     pthread_mutex_unlock(&handle_lock);
-    if (!o) return 0;
-    void_object_release(o);
+    if (!o) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
+    /* No handle-table lock is held. Only guest CloseHandle destroys files;
+     * detached cleanup can release non-file objects outside the machine. */
+    int blocking = o->kind == VOID_OBJ_FILE;
+    if (blocking) void_blocking_begin();
+    uint32_t error = object_release_result(o);
+    if (blocking) void_blocking_end();
+    if (error) { void_set_last_error(error); return 0; }
     return 1;
 }
 
@@ -955,11 +967,7 @@ WINAPI_EXPORT(K32, CloseHandle, 1)
 {
     uint32_t h = ARG(0);
     if (h == 0xFFFFFFFEu || h == 0xFFFFFFFFu) return 1;
-    if (!void_handle_close(h)) {
-        void_set_last_error(ERROR_INVALID_HANDLE_);
-        return 0;
-    }
-    return 1;
+    return void_handle_close(h);
 }
 
 void void_threads_init(void)

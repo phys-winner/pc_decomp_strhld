@@ -22,11 +22,13 @@ void void_input_mouse_button(int b, int down)
     events = index + 1;
 }
 void void_input_mouse_wheel(int delta) { (void)delta; }
-void void_input_key(uint32_t key, int down) { (void)key; (void)down; }
+static int escapes;
+void void_input_key(uint32_t key, int down) { escapes += key == 0x1b && down; }
 uint64_t void_monotonic_ns(void)
 { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec; }
 int stronghold_original_build_panel(int x, int y) { (void)x; (void)y; return 0; }
 void stronghold_original_build_swipe(int direction) { (void)direction; }
+uint32_t stronghold_renderer_redirect(uint32_t surface, uint32_t pixels) { (void)surface; (void)pixels; return 0; }
 
 static void send(int action, unsigned sequence, float x, float y)
 { stronghold_touch_enqueue(action, sequence, x, y, 0, 0, 1); }
@@ -125,6 +127,13 @@ static void smooth_zoom(void)
     assert(stronghold_display_world_point(.25f,.25f,&x,&y)&&x==150&&y==75);
     assert(stronghold_display_map_point(.25f,.25f,&x,&y)&&x==150&&y==75);
     frame_point(.25f,.25f,&x,&y);assert(x==150&&y==75);
+    /* A menu opened from a zoomed match is unscaled: objectives, statistics, front end. */
+    uint32_t state=MEM32(STATE);MEM32(STATE)=28;frame_open=0;
+    stronghold_original_present();assert(!frame_ready&&published_world_scale==2);
+    send(SH_TOUCH_QUERY,690,.75f,.75f);assert(stronghold_touch_status(690)==SH_TOUCH_UI);
+    frame_point(.75f,.75f,&x,&y);assert(x==900&&y==450);
+    MEM32(STATE)=state;frame_ready=1;
+    frame_point(.25f,.25f,&x,&y);assert(x==150&&y==75);
     stronghold_display_transform(.25f,.25f,.05f,.02f,1);
     assert(fabs(zoom_pending_x-120)<.001&&fabs(zoom_pending_y-69)<.001);
     stronghold_display_zoom_reset();
@@ -140,6 +149,74 @@ static void smooth_zoom(void)
     world_zoom=render_world_zoom=unsnapped_zoom=published_world_zoom=published_world_scale=1;
     zoom_pending_x=zoom_pending_y=0;zoom_requested=0;frame_ready=0;
     puts("HD smooth zoom: shared 100% detent, 50..250% bounds, centroid/letterbox pan, published zoom, world/desktop/touch inverse, reset and pending-pinch abort/resume PASS");
+}
+static void touch(int action, unsigned sequence, int x, int y)
+{ send(action, sequence, (x + .5f) / 1200, (y + .5f) / 600); }
+static int clicked(int x, int y)
+{
+    drain();
+    int hit = events == 2 && !event[0].button && event[0].down && event[0].x == x && event[0].y == y &&
+              !event[1].button && !event[1].down;
+    events = 0; return hit;
+}
+static int quiet(void) { drain(); int none = !events; events = 0; return none; }
+static void control(uint32_t node, uint32_t owner, uint32_t type, int x, int y, int w, int h)
+{
+    memset(GPTR(node), 0, 160);
+    MEM32(node) = type; MEM32(node + 4) = x; MEM32(node + 8) = y; MEM32(node + 12) = w; MEM32(node + 16) = h;
+    MEM32(node + 20) = 0x401000u; MEM32(node + 76) = owner; MEM32(node + 80) = 102;
+}
+/* The original presses a button on the mouse's down edge, so the port may
+ * send that edge only once the finger is lifted over the same button. */
+static void release_inside(void)
+{
+    const uint32_t page = 0x610000u, a = 0x611000u, b = a + 80, bar = b + 80, dialog = 0x1503CB8u;
+    uint32_t root = MEM32(0xABB974u); unsigned n = 900;
+    MEM32(STATE) = 41; MEM32(DIALOG) = UINT32_MAX; MEM32(0x18ECCE8u + 44) = UINT32_MAX;
+    memset(GPTR(page), 0, 80); MEM32(page) = a; MEM32(0xABB974u) = page;
+    control(a, page, 0x800003u, 100, 100, 200, 100);
+    control(b, page, 3, 500, 100, 200, 100);
+    control(bar, page, 5, 100, 300, 400, 40);
+    drain(); events = 0;
+    assert(original_ui_node(100, 100) == a && original_ui_node(299, 199) == a && !original_ui_node(300, 100));
+    assert(original_ui_node(600, 150) == b && original_ui_node(120, 310) == bar && !original_button(bar));
+    MEM16(b + 54) = 1; assert(!original_ui_node(600, 150)); MEM16(b + 54) = 0;
+
+    /* Tap, drift past the touch slop, and a wide slide within the button. */
+    touch(SH_TOUCH_QUERY, ++n, 150, 150); touch(SH_TOUCH_UI_CLICK, n, 152, 151); assert(clicked(152, 151));
+    touch(SH_TOUCH_QUERY, ++n, 150, 150); touch(SH_TOUCH_UI_HOVER, n, 164, 150);
+    touch(SH_TOUCH_UI_HOLD_END, n, 164, 150); assert(clicked(150, 150));
+    touch(SH_TOUCH_QUERY, ++n, 120, 120); touch(SH_TOUCH_UI_HOVER, n, 280, 180); assert(!events);
+    touch(SH_TOUCH_UI_HOLD_END, n, 280, 180); assert(clicked(120, 120));
+    /* Slides to bare page, to another button, and a short one over the edge. */
+    touch(SH_TOUCH_QUERY, ++n, 150, 150); touch(SH_TOUCH_UI_HOVER, n, 900, 500);
+    touch(SH_TOUCH_UI_HOLD_END, n, 900, 500); assert(quiet());
+    touch(SH_TOUCH_QUERY, ++n, 150, 150); touch(SH_TOUCH_UI_HOVER, n, 600, 150);
+    touch(SH_TOUCH_UI_HOLD_END, n, 600, 150); assert(quiet());
+    touch(SH_TOUCH_QUERY, ++n, 295, 150); touch(SH_TOUCH_UI_HOVER, n, 306, 150);
+    touch(SH_TOUCH_UI_HOLD_END, n, 306, 150); assert(quiet());
+    touch(SH_TOUCH_QUERY, ++n, 298, 150); touch(SH_TOUCH_UI_CLICK, n, 302, 150); assert(quiet());
+    /* A scroll bar still follows a held button from where the finger landed. */
+    touch(SH_TOUCH_QUERY, ++n, 120, 320); touch(SH_TOUCH_UI_HOVER, n, 300, 320);
+    assert(events == 1 && event[0].down && event[0].x == 120);
+    frames += 2; touch(SH_TOUCH_UI_HOLD_END, n, 420, 500); drain();
+    assert(events == 2 && !event[1].down && event[1].x == 420); events = 0;
+
+    /* The pause menu: rows live in the dialog's own frame, not in the owner's. */
+    MEM32(STATE) = 14; MEM32(DIALOG) = 5;
+    MEM32(dialog + 8) = 400; MEM32(dialog + 12) = 100; MEM32(dialog + 16) = 400; MEM32(dialog + 20) = 300;
+    const uint32_t list = 0x612000u, row = 0x613000u;
+    memset(GPTR(list), 0, 80); MEM32(list) = row; MEM32(list + 4) = 7; MEM32(dialog + 36) = list;
+    control(row, list, 3, 50, 20, 300, 30); control(row + 80, list, 3, 50, 70, 300, 30);
+    assert(original_ui_node(460, 130) == row && original_ui_node(460, 180) == row + 80 && !original_ui_node(410, 390));
+    touch(SH_TOUCH_QUERY, ++n, 460, 130); assert(stronghold_touch_status(n) == SH_TOUCH_MENU);
+    touch(SH_TOUCH_UI_HOVER, n, 700, 135); touch(SH_TOUCH_UI_CLICK, n, 700, 135); assert(clicked(700, 135) && !escapes);
+    touch(SH_TOUCH_QUERY, ++n, 460, 130); touch(SH_TOUCH_UI_CLICK, n, 460, 180); assert(quiet() && !escapes);
+    touch(SH_TOUCH_QUERY, ++n, 460, 130); touch(SH_TOUCH_UI_CLICK, n, 60, 60); assert(quiet() && !escapes);
+    touch(SH_TOUCH_QUERY, ++n, 410, 390); touch(SH_TOUCH_UI_CLICK, n, 60, 60); assert(quiet() && !escapes);
+    touch(SH_TOUCH_QUERY, ++n, 60, 60); touch(SH_TOUCH_UI_CLICK, n, 62, 62); assert(quiet() && escapes == 1);
+    MEM32(DIALOG) = UINT32_MAX; MEM32(0xABB974u) = root;
+    puts("HD buttons: release inside the pressed control clicks, release elsewhere is silent, scroll bars drag, only an outside tap closes the menu PASS");
 }
 int main(void)
 {
@@ -255,5 +332,6 @@ int main(void)
     assert(button < 0 && !cancelling_aim && MEM32(0x1503B24u) == 25 && events == before + 4);
     send(SH_TOUCH_QUERY, 27, .5f, .4f); assert(stronghold_touch_status(27) == SH_TOUCH_UI);
     puts("HD AIM: armed world/UI guards, unpressed ordinary/demolition aim, live held wall/stair preview, original commit edges, RMB-before-LUP cancel/abort with two sampled frames and blocked reentry; stale/modal/type guards, finite loupe and scaled HUD highlight PASS");
+    release_inside();
     return 0;
 }

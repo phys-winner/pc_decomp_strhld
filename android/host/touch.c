@@ -83,6 +83,11 @@ static int ui_hit_active, ui_x, ui_y;
 static int ui_hover_guard=1;
 static uint32_t ui_node, last_build_node, last_build_type, lit_build_node;
 static uint32_t slider_owner, slider_value;
+/* The pressed control is the record the gesture started on; the original
+ * menus commit a desktop click on the record under the release point, so a
+ * finger that slides off must not press what it crosses. */
+static uint32_t menu_start_node;
+static int menu_start_outside;
 static int build_click_pending, build_redraw, build_help;
 static uint32_t ui_scroll_node, ui_scroll_last;
 static const touch_list_family *ui_scroll_family;
@@ -174,6 +179,7 @@ static void abort_gesture(void)
     ui_hit_active = 1; ui_x = ui_y = -1;
     ui_scroll_node = ui_scroll_last = 0; ui_scroll_family = NULL; ui_scroll_pixels = 0;
     slider_owner=slider_value=0;
+    menu_start_node=0;menu_start_outside=0;
     action = -1;
     ui_hover_guard=1;
     ui_tracking=ui_world_guard=0;
@@ -817,6 +823,12 @@ void stronghold_touch_frame(void)
             int cls = point(event.x, event.y);
             slider_owner=cls==SH_TOUCH_DRAG&&ui_node&&MEM32(ui_node+20)==ADVANTAGE?MEM32(ui_node+76):0;
             slider_value=0;
+            menu_start_node=ui_node;
+            menu_start_outside=0;
+            if(cls==SH_TOUCH_MENU) {
+                uint32_t root=A(0x2125920,0x2BB8E00);
+                menu_start_outside=!contains(ui_x,ui_y,MEM32(root+8),MEM32(root+12),MEM32(root+16),MEM32(root+20));
+            }
             aim_known = cls == SH_TOUCH_WORLD || cls == SH_TOUCH_ABILITY || cls == SH_TOUCH_BUILDING;
             ui_tracking=ui_world_guard=ui_classification(cls);
             publish(cls);
@@ -899,7 +911,16 @@ void stronghold_touch_frame(void)
             abort_gesture();if(!ui||armed)action=SH_TOUCH_CANCEL;break;
         }
         if (event.action == SH_TOUCH_UI_HOLD_END) {
-            ui_held=ui_tracking=0;ui_hover_guard=1;ui_hit_active=1;ui_x=ui_y=-1;break;
+            /* The finger drifted past the touch slop. Lifted over the control
+             * it pressed this is still that control's click; radar pans, list
+             * scrolls and description holds (start node cleared) are not. */
+            if(menu_start_node&&(classification==SH_TOUCH_UI||classification==SH_TOUCH_BUILD_PANEL||
+                                 classification==SH_TOUCH_BOOK)&&
+               ui_classification(point(event.x,event.y))&&ui_node==menu_start_node)
+                event.action=SH_TOUCH_UI_CLICK;
+            else {
+                ui_held=ui_tracking=0;ui_hover_guard=1;ui_hit_active=1;ui_x=ui_y=-1;break;
+            }
         }
         int cls = point(event.x, event.y);
         if ((event.action >= SH_TOUCH_UI_CLICK && event.action <= SH_TOUCH_UI_SCROLL) ||
@@ -908,13 +929,21 @@ void stronghold_touch_frame(void)
             aim_known = 0;
             ui_world_guard=1;
             int build_button=ui_node&&MEM32(ui_node+20)==BUILD_SELECT;
-            if(event.action==SH_TOUCH_UI_CLICK&&classification==SH_TOUCH_MENU&&!ui_node) {
+            if(event.action==SH_TOUCH_UI_CLICK&&classification==SH_TOUCH_MENU&&!ui_node&&!menu_start_node) {
                 uint32_t root=A(0x2125920,0x2BB8E00);
-                int outside=!contains(ui_x,ui_y,MEM32(root+8),MEM32(root+12),MEM32(root+16),MEM32(root+20));
+                /* The original outside-click closes the menu only when the
+                 * stray tap never touched the dialog, neither at the press
+                 * nor at its release. */
+                int outside=menu_start_outside&&
+                    !contains(ui_x,ui_y,MEM32(root+8),MEM32(root+12),MEM32(root+16),MEM32(root+20));
                 abort_gesture();
                 if(outside&&MEM32(root+44)==5)call(A(0x493F70,0x494100),A(0x11639F0,0x1163E50),0,NULL);
                 break;
             }
+            /* A release over another record (or over bare dialog/HUD where
+             * the press held a button) is a cursor leaving the pressed
+             * control: cancel without a click, warp or button edge. */
+            if(event.action==SH_TOUCH_UI_CLICK&&ui_node!=menu_start_node){abort_gesture();break;}
             if(event.action==SH_TOUCH_UI_CLICK&&in_game()&&build_button&&MEM32(BUILD)&&
                ((last_build_node==ui_node&&last_build_type==MEM32(BUILD))||MEM32(ui_node+24)==MEM32(BUILD))) {
                 /* Repeating the selected construction control is an explicit
@@ -930,7 +959,7 @@ void stronghold_touch_frame(void)
                 void_input_mouse_button(0, 1); ui_release = 1;ui_drain=2;
             } else if (event.action == SH_TOUCH_UI_HOLD_BEGIN) {
                 /* A description hold is original hover, never a button edge. */
-                ui_hover_guard=1;ui_held=ui_tracking=1;
+                ui_hover_guard=1;ui_held=ui_tracking=1;menu_start_node=0;
             } else if (event.action == SH_TOUCH_UI_HOLD_END) {
                 ui_held=ui_tracking=0;ui_hover_guard=1;ui_hit_active=1;ui_x=ui_y=-1;
             } else if (event.action == SH_TOUCH_UI_HOVER) {

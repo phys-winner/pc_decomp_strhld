@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,17 @@ def load_builder(name, environment):
 
 
 class BuildConfigurationTests(unittest.TestCase):
+    def test_register_macros_copy_every_register(self):
+        header = (ROOT / "android" / "runtime" / "recomp_types.h").read_text(encoding="utf-8")
+        registers = ("eax", "ecx", "edx", "ebx", "esp", "esi", "edi", "ebp")
+        for macro, left, right in (("RECOMP_REGS_LOCALS", "l_", "g_"), ("RECOMP_REGS_OUT()", "g_", "l_"),
+                                   ("RECOMP_REGS_IN()", "l_", "g_")):
+            lines = [line for line in header.splitlines()
+                     if line.startswith("#define " + macro + " ") and "l_eax" in line]
+            self.assertEqual(len(lines), 1, macro)
+            self.assertEqual(re.findall(r"(\w+) = (\w+)", lines[0]),
+                             [(left + name, right + name) for name in registers], macro)
+
     def test_common_engine_keeps_pair_only_bodies_and_edition_entry_points(self):
         def body(address, label, operand, callee):
             return b"""void sub_%s(void) {

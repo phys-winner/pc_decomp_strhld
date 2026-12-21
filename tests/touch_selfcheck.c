@@ -19,7 +19,8 @@ static int tools_opened,command_key,command_modifiers,commands,zoom_sessions,zoo
 static int highlight[4];
 void stronghold_game_tools(void){tools_opened++;}
 void stronghold_game_command(int key,int modifiers){command_key=key;command_modifiers=modifiers;++commands;}
-void stronghold_game_ui_click(uint32_t node){(void)node;}
+static uint32_t ui_clicked_node;static int ui_clicks;
+void stronghold_game_ui_click(uint32_t node){ui_clicked_node=node;++ui_clicks;}
 void stronghold_game_ui_frame(void){}
 static int feedback_bits;
 void stronghold_feedback(int bits){feedback_bits|=bits;}
@@ -392,6 +393,117 @@ static void menu_slider_radar_checks(void)
     puts("pause outside resumes without world click, active original advantage callbacks/clamped nearest step, relative radar pan PASS");
 }
 
+/* Menu rows commit only when the finger is released over the record it
+ * pressed: sliding to another row, to bare dialog body or off the dialog
+ * cancels without any click or button edge, while a tap that began and ended
+ * outside the dialog still closes the menu. The other UI kinds keep the same
+ * rule for their slop-sized drift. */
+static void menu_release_checks(void)
+{
+    fixture(0);abort_gesture();ui_drain=ui_release=ui_held=0;queue_head=queue_count=0;
+    uint32_t root=A(0x2125920,0x2BB8E00),owner=0x3300000,row=owner+512,hud=owner+768;
+    MEM32(A(0x2598E60,0x30D6200)+44)=UINT32_MAX;
+    MEM32(A(0x179FB28,0x20D2B50)+44)=UINT32_MAX;
+    memset(GPTR(owner),0,2048);MEM32(owner)=row;
+    MEM32(root+8)=100;MEM32(root+12)=100;MEM32(root+16)=300;MEM32(root+20)=300;
+    MEM32(root+36)=owner;MEM32(root+44)=5;
+    MEM32(owner+4)=MEM32(owner+8)=0;
+    for(int i=0;i<2;i++) {
+        uint32_t node=row+80*i;
+        MEM32(node)=3;MEM32(node+4)=20;MEM32(node+8)=20+40*i;MEM32(node+12)=80;
+        MEM32(node+16)=20;MEM32(node+20)=123;MEM32(node+76)=owner;
+    }
+    MEM32(row+160)=102;
+    /* Dialog 100..400 x 100..400; rows at 120..200 x 120..140 and x 160..180. */
+    assert(point(140,130)==SH_TOUCH_MENU&&ui_node==row);
+    assert(point(140,175)==SH_TOUCH_MENU&&ui_node==row+80);
+    assert(point(20,20)==SH_TOUCH_MENU&&!ui_node);
+    assert(point(350,350)==SH_TOUCH_MENU&&!ui_node);
+    int down=button_down;
+    ui_clicks=0;ui_clicked_node=0;pause_closes=0;
+    /* A short tap on row A commits row A. */
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,101,140,130,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,101,140,130,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(ui_clicks==1&&ui_clicked_node==row&&!pause_closes&&button_down==down+1&&MEM32(root+44)==5);
+    /* Down on row A, release on row B: the slide cancels both rows. */
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;ui_clicked_node=0;pause_closes=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,102,140,130,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,102,140,175,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(!ui_clicks&&!pause_closes&&button_down==down&&MEM32(root+44)==5);
+    /* Down on row A, release off the dialog: no click and no menu close. */
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;pause_closes=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,103,140,130,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,103,20,20,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(!ui_clicks&&!pause_closes&&button_down==down&&MEM32(root+44)==5);
+    /* Down on row A, release on bare dialog body: still nothing. */
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;pause_closes=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,106,140,130,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,106,350,350,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(!ui_clicks&&!pause_closes&&button_down==down&&MEM32(root+44)==5);
+    /* Body to body inside the dialog closes nothing; neither does a press on
+     * the body that slides off the dialog (outside-close needs both outside). */
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;pause_closes=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,107,350,350,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,107,360,360,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,108,350,350,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,108,20,20,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(!ui_clicks&&!pause_closes&&button_down==down&&MEM32(root+44)==5);
+    /* Off-dialog tap that ends off the dialog keeps the original outside-close. */
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;pause_closes=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,104,20,20,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,104,20,20,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(pause_closes==1&&!ui_clicks&&MEM32(root+44)==UINT32_MAX&&button_down==down);
+    /* A moved finger that releases inside the same row still commits it. */
+    MEM32(root+44)=5;
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;ui_clicked_node=0;pause_closes=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,105,140,130,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_HOVER,105,250,250,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_HOVER,105,150,135,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,105,145,133,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();stronghold_touch_frame();stronghold_touch_frame();
+    assert(ui_clicks==1&&ui_clicked_node==row&&!pause_closes&&button_down==down+1);
+    /* The other UI kinds click only taps that never left the slop, but even
+     * that drift can cross onto a neighbouring record: same rule there. */
+    MEM32(root+44)=UINT32_MAX;MEM32(UI_ROOT)=owner;MEM32(owner)=hud;
+    MEM32(hud)=3;MEM32(hud+4)=400;MEM32(hud+8)=300;MEM32(hud+12)=40;MEM32(hud+16)=30;
+    MEM32(hud+20)=123;MEM32(hud+76)=owner;
+    MEM32(hud+80)=3;MEM32(hud+84)=450;MEM32(hud+88)=300;MEM32(hud+92)=40;MEM32(hud+96)=30;
+    MEM32(hud+100)=123;MEM32(hud+156)=owner;MEM32(hud+160)=102;
+    assert(point(410,310)==SH_TOUCH_UI&&ui_node==hud);
+    assert(point(460,310)==SH_TOUCH_UI&&ui_node==hud+80);
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;ui_clicked_node=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,109,410,310,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,109,460,310,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(!ui_clicks&&button_down==down);
+    ui_drain=ui_release=0;down=button_down;ui_clicks=0;ui_clicked_node=0;
+    stronghold_touch_enqueue(SH_TOUCH_QUERY,110,410,310,0,0,1);
+    stronghold_touch_enqueue(SH_TOUCH_UI_CLICK,110,415,315,0,0,1);
+    stronghold_touch_frame();stronghold_touch_frame();
+    assert(ui_clicks==1&&ui_clicked_node==hud&&button_down==down+1);
+    /* A drift past the touch slop ends as UI_HOLD_END: still a click over the
+     * pressed control, nothing over its neighbour or after a description hold. */
+    const int end_x[]={430,460,415};
+    for(int i=0;i<3;i++) {
+        ui_drain=ui_release=0;down=button_down;ui_clicks=0;ui_clicked_node=0;
+        stronghold_touch_enqueue(SH_TOUCH_QUERY,111+i,410,310,0,0,1);
+        if(i==2)stronghold_touch_enqueue(SH_TOUCH_UI_HOLD_BEGIN,113,410,310,0,0,1);
+        stronghold_touch_enqueue(SH_TOUCH_UI_HOVER,111+i,end_x[i],310,0,0,1);
+        stronghold_touch_enqueue(SH_TOUCH_UI_HOLD_END,111+i,end_x[i],310,0,0,1);
+        for(int f=0;f<6;f++)stronghold_touch_frame();
+        assert(ui_clicks==!i&&button_down==down+!i&&(i||ui_clicked_node==hud));
+    }
+    MEM32(UI_ROOT)=0;
+    puts("menu release: row taps commit, slides to another row/bare body/off-dialog cancel without an edge, both-outside stray tap closes, moved same-row release commits, HUD drift keeps the same rule PASS");
+}
+
 static void full_radar_checks(void)
 {
     fixture(0); abort_gesture(); ui_drain=0;
@@ -430,6 +542,7 @@ int main(void)
     assert(memory!=MAP_FAILED);
     assert(stronghold_touch_selftest()==0);
     menu_slider_radar_checks();
+    menu_release_checks();
     full_radar_checks();
     box_receiver_checks();
     list_checks();

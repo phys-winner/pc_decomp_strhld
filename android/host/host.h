@@ -24,6 +24,7 @@ void void_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 _Noreturn void void_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void void_dump_state(const char *why);
 void void_lift_trap(uint32_t address, const char *instruction);
+int void_lift32_span(uintptr_t memory, unsigned bytes, unsigned write, uint32_t pc);
 extern int void_verbose;
 #define VLOG(...) do { if (void_verbose) void_log(__VA_ARGS__); } while (0)
 
@@ -94,7 +95,8 @@ typedef struct void_regs {
     double st[8];
     int64_t st_i64[8];
     int fp_top, fpu_cmp;
-    uint16_t fpu_cw;
+    uint16_t fpu_cw, fpu_sw, fpu_tw;
+    unsigned fpu_top_bias;
     uint64_t mm[8];
     xmm_t xmm[8];
     uint32_t mxcsr;
@@ -236,6 +238,7 @@ enum void_object_kind {
 typedef struct void_object {
     int kind;
     int refs;
+    uint32_t close_error;          /* destructor error, returned by final CloseHandle */
     void (*destroy)(struct void_object *);
     /* Waitable objects: signaled state under the object lock. */
     pthread_mutex_t lock;
@@ -263,6 +266,9 @@ void void_object_signal(void_object *object);
 char *void_path_to_host(const char *windows_path);
 const char *void_root_dir(void);
 const char *void_data_dir(void);
+uint64_t void_files_cfg_commits(void);
+int void_files_profile_save_allowed(void);
+uint64_t void_files_transaction_failures(void);
 int void_files_init(const char *game_root, const char *data_root);
 uint32_t void_cwd_get(char *out, uint32_t cap);
 int void_cwd_set(const char *windows_path);

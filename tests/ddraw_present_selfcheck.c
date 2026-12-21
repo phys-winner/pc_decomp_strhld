@@ -317,13 +317,25 @@ static void wide_hud_check(void)
 
 static void resource_rows_check(void)
 {
+    /* Stronghold HD anchors its layer 0 at the bottom centre only and keeps
+     * edge overlays in layers of their own (layer_parts in stronghold_original.c). */
+#ifdef STRONGHOLD_ORIGINAL
+    enum { layer=1 };
+#else
+    enum { layer=0 };
+#endif
     for(int y=0;y<FH;y++)for(int x=0;x<FW;x++)world_px[y*FW+x]=0x2104;
     new_frame();t_world=SH_FILTER_PIXELS;test_frame.ui_scale=1.2f;
     const int rows[]={20,80,140,200,260};
     for(int r=0;r<5;r++)for(int y=rows[r];y<rows[r]+10;y++)for(int x=10;x<80;x++){
-        layer_px[0][y*FW+x]=0xffff;layer_cov[0][y*FW+x]=255;
+        layer_px[layer][y*FW+x]=0xffff;layer_cov[layer][y*FW+x]=255;
     }
-    use_layer(0,(stronghold_rect){10,20,80,270});add_part(0,0,274,0,0);add_part(0,274,FH,FW*.5f,FH);
+    use_layer(layer,(stronghold_rect){10,20,80,270});
+#ifdef STRONGHOLD_ORIGINAL
+    add_part(layer,0,FH,0,0);
+#else
+    add_part(layer,0,274,0,0);add_part(layer,274,FH,FW*.5f,FH);
+#endif
     stronghold_frame frame=test_frame;
     for(int filter=SH_FILTER_BILINEAR;filter<=SH_FILTER_FSR;filter++){
         test_frame=frame;t_ui=filter;present_test();read_window();
@@ -349,7 +361,12 @@ static void resource_notice_check(void)
         for(int filter=SH_FILTER_PIXELS;filter<=SH_FILTER_FSR;filter++){
             test_frame=frame;t_ui=filter;overlay_count=0;present_test();read_window();
             assert(hide_seen_groups&(1<<3));
-            assert(overlay_count==SH_UI_LAYERS&&overlay_groups[2]==3&&overlay_groups[SH_UI_LAYERS-1]==2);
+#ifdef STRONGHOLD_ORIGINAL
+            enum { notice_order=3 }; /* HD draws layer 4 below layer 3 (SH_UI_ORDER). */
+#else
+            enum { notice_order=2 };
+#endif
+            assert(overlay_count==SH_UI_LAYERS&&overlay_groups[notice_order]==3&&overlay_groups[SH_UI_LAYERS-1]==2);
             for(int sx=12;sx<=528;sx+=258){
                 int x,y;window_of((sx+.5)*scale,FH+(430.5-FH)*scale,&x,&y);
                 assert(at(x,y)[0]>240&&at(x,y)[1]>240&&at(x,y)[2]>240);

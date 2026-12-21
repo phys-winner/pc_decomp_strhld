@@ -56,7 +56,59 @@ def main():
         subclass = (JAVA / f"{edition}GameActivity.java").read_text()
         assert "extends GameActivity" in subclass and f'return "{edition.lower()}"' in subclass
         assert "native " not in subclass, "JNI remains declared on the common base class"
-    print("Touch C/Java ABI, JNI exports, launcher/settings in all orientations and three separate edition processes: PASS")
+    settings_insets(activities)
+    print("Touch C/Java ABI, JNI exports, launcher/settings in all orientations and three separate edition processes, "
+          "settings keep the framework action-bar/system-bar/cutout fitting: PASS")
+
+
+def java_body(source, signature):
+    """Text of the method whose declaration contains signature, up to its matching brace."""
+    start = source.index(signature)
+    depth, i = 0, source.index("{", start)
+    for j in range(i, len(source)):
+        depth += {"{": 1, "}": -1}.get(source[j], 0)
+        if depth == 0:
+            return source[i:j + 1]
+    raise AssertionError(signature)
+
+
+def settings_insets(activities):
+    """Launcher Settings (PreferenceActivity + framework action bar) keep the framework's inset fitting.
+
+    1.2.1 drew the window edge to edge and put its own consuming inset listener on the decor child, the
+    framework ActionBarOverlayLayout. That bypassed its inset handling: with LAYOUT_STABLE (Android 8-10)
+    the list began under the action bar and the first item ("Game speed") was hidden and not tappable.
+    """
+    sdk = ET.parse(ROOT / "android/app/AndroidManifest.xml").getroot().find("uses-sdk")
+    # targetSdk >= 35 makes Android 15+ draw every window edge to edge; the framework fitting below
+    # would then no longer keep the list clear of the bars and the cutout.
+    assert int(sdk.attrib[ANDROID + "targetSdkVersion"]) < 35, "targetSdk 35+: Settings must pad insets itself"
+    themes = ET.parse(ROOT / "android/app/res/values/themes.xml").getroot()
+    style = next(item for item in themes.findall("style") if item.attrib["name"] == "Stronghold.Settings")
+    assert style.attrib["parent"] == "@android:style/Theme.Material", style.attrib
+    items = {item.attrib["name"]: (item.text or "").strip() for item in style.findall("item")}
+    for name in ("android:windowActionBarOverlay", "android:windowLayoutInDisplayCutoutMode",
+                 "android:windowTranslucentStatus", "android:windowTranslucentNavigation",
+                 "android:windowFullscreen", "android:fitsSystemWindows", "android:windowNoTitle"):
+        assert name not in items, f"Stronghold.Settings must not set {name}"
+    theme = (JAVA / "Theme.java").read_text(encoding="utf-8")
+    bars = java_body(theme, "static void transparentBars(")
+    for forbidden in ("setSystemUiVisibility", "setDecorFitsSystemWindows", "layoutInDisplayCutoutMode",
+                      "shortEdges", "Cutout.", "FLAG_LAYOUT_NO_LIMITS", "FLAG_TRANSLUCENT"):
+        assert forbidden not in bars, f"Theme.transparentBars must not change the window layout: {forbidden}"
+    forbidden = ("edgeToEdge", "edgeCutout", "padInsets", "setOnApplyWindowInsetsListener", "onApplyWindowInsets",
+                 "setSystemUiVisibility", "setDecorFitsSystemWindows", "layoutInDisplayCutoutMode",
+                 "setFitsSystemWindows", "FLAG_LAYOUT_NO_LIMITS", "FLAG_TRANSLUCENT", "windowActionBarOverlay",
+                 "FEATURE_ACTION_BAR_OVERLAY")
+    for name in ("SettingsActivity", "ClassicSettingsActivity", "ExtremeSettingsActivity", "StrongholdSettingsActivity"):
+        source = (JAVA / f"{name}.java").read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in source, f"{name}.java: {token} bypasses the action bar inset fitting"
+        if name != "SettingsActivity":
+            assert "extends SettingsActivity" in source and "onCreate" not in source, name
+            assert activities[f".{name}"].attrib[ANDROID + "theme"] == "@style/Stronghold.Settings"
+    on_create = java_body((JAVA / "SettingsActivity.java").read_text(encoding="utf-8"), "public void onCreate(")
+    assert "Theme.transparentBars(this);" in on_create
 
 
 if __name__ == "__main__":
